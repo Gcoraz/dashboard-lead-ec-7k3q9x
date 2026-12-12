@@ -1,0 +1,818 @@
+(function () {
+  'use strict';
+  var NON_IND = 'Non indicato';
+  var CATEGORIE = ['FV', 'FV balcone', 'Clima', 'Caldaia', 'Batteria', 'Generico'];
+  var COLORE = '#b8f53c';
+  var COLORE_ND = '#52525b';
+  var MAX_VOCI = 12;      // voci mostrate nei grafici per categoria
+  var CHIP_VISIBILI = 8;  // pulsanti mostrati prima di «Mostra tutti»
+  var PAGINE = {};        // pagine collegate ai dati
+  var AGGIORNAMENTI = {}; // id pagina -> data/ora dell'ultimo aggiornamento dei suoi dati
+  var paginaAttiva = 'lead';
+
+  function $(id) { return document.getElementById(id); }
+
+  // Numeri: SEMPRE con il punto delle migliaia (anche a 4 cifre) e la virgola decimale.
+  function fmt(n, decimali) {
+    var s = Number(n).toFixed(decimali || 0).split('.');
+    s[0] = s[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return s.join(',');
+  }
+  function euro(n) { return fmt(n, 2) + ' €'; }
+  function perc(n, tot) { return tot ? fmt(n * 100 / tot, 1) + '%' : '–'; }
+
+  function formatData(iso) { var p = iso.split('-'); return p[2] + '/' + p[1] + '/' + p[0]; }
+  function formatDataOra(s) {
+    var d = new Date(s);
+    if (isNaN(d)) return s;
+    return d.toLocaleDateString('it-IT', { day: '2-digit', month: 'long', year: 'numeric' }) +
+      ' alle ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  }
+  function due(n) { return (n < 10 ? '0' : '') + n; }
+  function isoLocale(d) { return d.getFullYear() + '-' + due(d.getMonth() + 1) + '-' + due(d.getDate()); }
+  function addGiorni(iso, n) {
+    var d = new Date(iso + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  }
+
+  // Prodotto → categoria. Nei nomi composti (x + y, x/y, x e y, x con y) vale il primo prodotto.
+  function categoriaProdotto(p) {
+    var s = String(p || '').toUpperCase().replace(/\s+/g, ' ').trim();
+    var primo = s.split(/\s*(?:\+|\/|,|;|&| E | CON )\s*/)[0].trim();
+    if (/^FOTOV/.test(primo)) return /BALCONE/.test(primo) ? 'FV balcone' : 'FV';
+    if (/BALCONE/.test(primo)) return 'FV balcone'; // es. «DA BALCONE» scritto senza «fotovoltaico»
+    if (/^(CLIMA|CONDIZIONATOR)/.test(primo)) return 'Clima';
+    if (/^CALDAI/.test(primo)) return 'Caldaia';
+    if (/^(BATTERI|ACCUMUL)/.test(primo)) return 'Batteria';
+    return 'Generico';
+  }
+
+  // Raggruppa per campo: numero di righe (n) e importo (eur). Ordina per la misura scelta, «Non indicato» in fondo.
+  function aggrega(righe, campo, misura) {
+    var m = new Map();
+    righe.forEach(function (r) {
+      var v = m.get(r[campo]);
+      if (!v) { v = { chiave: r[campo], n: 0, eur: 0 }; m.set(r[campo], v); }
+      v.n++; v.eur += r.importo || 0;
+    });
+    return Array.from(m.values()).sort(function (a, b) {
+      if (a.chiave === NON_IND) return 1;
+      if (b.chiave === NON_IND) return -1;
+      return b[misura] - a[misura] || b.n - a.n || a.chiave.localeCompare(b.chiave, 'it');
+    });
+  }
+  function leader(dati) {
+    for (var i = 0; i < dati.length; i++) if (dati[i].chiave !== NON_IND) return dati[i];
+    return null;
+  }
+
+  if (window.Chart) {
+    Chart.defaults.color = '#a1a1aa';
+    Chart.defaults.borderColor = '#26262b';
+    Chart.defaults.font.family = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
+  }
+  var baseOpt = { responsive: true, maintainAspectRatio: false, animation: false };
+
+  function chip(testo, n) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.className = 'chip'; b.setAttribute('aria-pressed', 'false');
+    b.appendChild(document.createTextNode(testo));
+    if (n != null) { var s = document.createElement('small'); s.textContent = fmt(n); b.appendChild(s); }
+    return b;
+  }
+
+  function intervalloPreset(id) {
+    var oggi = new Date(), o = isoLocale(oggi);
+    if (id === '7g') return [addGiorni(o, -6), o];
+    if (id === '30g') return [addGiorni(o, -29), o];
+    if (id === 'mese') return [isoLocale(new Date(oggi.getFullYear(), oggi.getMonth(), 1)), isoLocale(new Date(oggi.getFullYear(), oggi.getMonth() + 1, 0))];
+    if (id === 'mesescorso') return [isoLocale(new Date(oggi.getFullYear(), oggi.getMonth() - 1, 1)), isoLocale(new Date(oggi.getFullYear(), oggi.getMonth(), 0))];
+    if (/^\d{4}$/.test(id)) return [id + '-01-01', id + '-12-31'];
+    return ['', ''];
+  }
+
+  /* ---------- Pagina collegata ai dati (motore comune a LEAD e CONTRATTI FIRMATI) ---------- */
+  function creaPagina(cfg, righeTutte) {
+    var el = $('pag-' + cfg.id);
+    var st = { preset: 'tutto', misura: 'n', sel: {} };
+    var charts = {};
+    cfg.filtri.forEach(function (f) { st.sel[f.campo] = new Set(); });
+    function q(s) { return el.querySelector(s); }
+
+    var h = '<h1>' + cfg.titolo + '</h1><search class="filtri" aria-label="Filtri">' +
+      '<div class="filtro-riga"><span class="filtro-nome">Periodo</span><div class="chips" data-r="periodo" role="group" aria-label="Periodo"></div>' +
+      '<div class="date"><label for="' + cfg.id + '-da">Dal</label><input type="date" id="' + cfg.id + '-da">' +
+      '<label for="' + cfg.id + '-a">Al</label><input type="date" id="' + cfg.id + '-a"></div></div>';
+    cfg.filtri.forEach(function (f) {
+      h += '<div class="filtro-riga"><span class="filtro-nome">' + f.nome + '</span><div class="chips" data-f="' + f.campo + '" role="group" aria-label="' + f.nome + '"></div></div>';
+    });
+    if (cfg.importo) {
+      h += '<div class="filtro-riga"><span class="filtro-nome">Misura</span><div class="chips" data-r="misura" role="group" aria-label="Misura"></div></div>';
+    }
+    h += '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="azzera">Azzera filtri</button>' +
+      '<span class="nota">Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte.' +
+      (cfg.importo ? ' Grafici, classifiche e percentuali seguono la misura scelta.' : '') + '</span></div></search>' +
+      '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande" data-r="totale">–</p>' +
+      '<p class="importo-totale" data-r="importo" hidden></p><p class="periodo" data-r="periodo-txt">dal – al –</p>' +
+      '<p class="selezione" data-r="selezione" aria-live="polite"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
+      '<section class="blocco"><h2>' + cfg.titoloGiorno + '</h2><div class="grafico alto"><canvas data-r="graf-giorno" role="img" aria-label="Grafico: ' + cfg.titoloGiorno + '"></canvas></div></section>';
+    cfg.blocchi.forEach(function (gruppo) {
+      if (gruppo.titolo) h += '<h2 class="titolo-gruppo">' + gruppo.titolo + '</h2>';
+      h += '<div class="tre">';
+      gruppo.voci.forEach(function (b) {
+        h += '<section class="blocco" data-b="' + b.campo + '"><h2>' + b.titolo + '</h2>' +
+          (b.grafico === false ? '' : '<div class="grafico"><canvas role="img" aria-label="Grafico per ' + b.titolo + '"></canvas></div>') +
+          '<table><thead><tr><th scope="col">' + b.titolo + '</th><th scope="col" class="num">' + cfg.colN + '</th><th scope="col" class="num">%</th>' +
+          (cfg.importo ? '<th scope="col" class="num eur">Importo</th>' : '') + '</tr></thead><tbody></tbody></table></section>';
+      });
+      h += '</div>';
+    });
+    h += '<p class="piede">' + cfg.piede + '</p>';
+    el.innerHTML = h;
+
+    var inDa = $(cfg.id + '-da'), inA = $(cfg.id + '-a');
+
+    function valore(d) { return d[st.misura]; }
+    function etichetta(v) { return st.misura === 'eur' ? euro(v) : fmt(v) + ' ' + cfg.unita; }
+    function tick(v) { return st.misura === 'eur' ? fmt(v) + ' €' : fmt(v); }
+    function descrivi(d) { return cfg.importo ? fmt(d.n) + ' ' + cfg.unita + ' · ' + euro(d.eur) : fmt(d.n) + ' ' + cfg.unita; }
+
+    function disegna(nome, canvas, config) {
+      if (charts[nome]) charts[nome].destroy();
+      charts[nome] = new Chart(canvas, config);
+    }
+
+    function blocco(b, righe, totM) {
+      var sez = q('[data-b="' + b.campo + '"]');
+      var dati = aggrega(righe, b.campo, st.misura);
+      if (b.grafico !== false) {
+        var nd = dati.filter(function (d) { return d.chiave === NON_IND; });
+        var altri = dati.filter(function (d) { return d.chiave !== NON_IND; });
+        var graf = altri.slice(0, MAX_VOCI);
+        var resto = altri.slice(MAX_VOCI);
+        if (resto.length) {
+          graf.push({
+            chiave: 'Altre ' + resto.length + ' voci', altre: true,
+            n: resto.reduce(function (s, d) { return s + d.n; }, 0), eur: resto.reduce(function (s, d) { return s + d.eur; }, 0)
+          });
+        }
+        graf = graf.concat(nd);
+        var canvas = sez.querySelector('canvas');
+        canvas.parentNode.style.height = Math.max(200, graf.length * 26 + 40) + 'px';
+        disegna(b.campo, canvas, {
+          type: 'bar',
+          data: {
+            labels: graf.map(function (d) { return d.chiave; }),
+            datasets: [{
+              data: graf.map(valore),
+              backgroundColor: graf.map(function (d) { return (d.chiave === NON_IND || d.altre) ? COLORE_ND : COLORE; }),
+              borderRadius: 4
+            }]
+          },
+          options: Object.assign({}, baseOpt, {
+            indexAxis: 'y',
+            plugins: { legend: { display: false }, tooltip: { callbacks: { label: function (c) { return etichetta(c.parsed.x); } } } },
+            scales: { x: { beginAtZero: true, ticks: { precision: 0, callback: tick } }, y: { grid: { display: false } } }
+          })
+        });
+      }
+      var tb = sez.querySelector('tbody');
+      tb.textContent = '';
+      var pos = 0;
+      dati.forEach(function (d) {
+        var tr = tb.insertRow();
+        var c0 = tr.insertCell();
+        if (d.chiave === NON_IND) { c0.className = 'nonind'; c0.textContent = d.chiave; }
+        else { pos++; c0.textContent = (b.classifica ? pos + '. ' : '') + d.chiave; }
+        var c1 = tr.insertCell(); c1.className = 'num'; c1.textContent = fmt(d.n);
+        var c2 = tr.insertCell(); c2.className = 'num'; c2.textContent = perc(valore(d), totM);
+        if (cfg.importo) { var c3 = tr.insertCell(); c3.className = 'num eur'; c3.textContent = euro(d.eur); }
+      });
+      return dati;
+    }
+
+    function perGiorno(righe) {
+      var m = new Map(), senza = 0;
+      righe.forEach(function (r) {
+        if (!r.data) { senza++; return; }
+        var v = m.get(r.data);
+        if (!v) { v = { d: r.data, n: 0, eur: 0 }; m.set(r.data, v); }
+        v.n++; v.eur += r.importo || 0;
+      });
+      var date = Array.from(m.keys()).sort();
+      var labels = [], valori = [];
+      if (date.length) {
+        for (var d = date[0]; d <= date[date.length - 1]; d = addGiorni(d, 1)) {
+          labels.push(d); valori.push(m.has(d) ? valore(m.get(d)) : 0);
+        }
+      }
+      disegna('giorno', q('[data-r="graf-giorno"]'), {
+        type: 'bar',
+        data: { labels: labels.map(formatData), datasets: [{ data: valori, backgroundColor: COLORE, barPercentage: 1, categoryPercentage: 0.9 }] },
+        options: Object.assign({}, baseOpt, {
+          plugins: { legend: { display: false }, tooltip: { callbacks: { label: function (c) { return etichetta(c.parsed.y); } } } },
+          scales: {
+            x: { ticks: { maxTicksLimit: 12, maxRotation: 0 }, grid: { display: false } },
+            y: { beginAtZero: true, ticks: { precision: 0, callback: tick } }
+          }
+        })
+      });
+      var picco = null;
+      m.forEach(function (v) { if (!picco || valore(v) > valore(picco)) picco = v; });
+      return { dal: date[0] || null, al: date[date.length - 1] || null, giorni: date.length, senza: senza, picco: picco };
+    }
+
+    function render(righe) {
+      var tot = righe.length;
+      var totEur = righe.reduce(function (s, r) { return s + (r.importo || 0); }, 0);
+      var totM = st.misura === 'eur' ? totEur : tot;
+      q('[data-r="totale"]').textContent = fmt(tot);
+      if (cfg.importo) {
+        var pi = q('[data-r="importo"]');
+        pi.hidden = false;
+        pi.textContent = cfg.unita + ' · ' + euro(totEur) + ' IVA inclusa';
+      }
+      var g = perGiorno(righe);
+      q('[data-r="periodo-txt"]').textContent = g.dal ? 'dal ' + formatData(g.dal) + ' al ' + formatData(g.al) : 'nessun dato con questi filtri';
+      var agg = {};
+      cfg.blocchi.forEach(function (gruppo) {
+        gruppo.voci.forEach(function (b) { agg[b.campo] = blocco(b, righe, totM); });
+      });
+      var ctx = {
+        righe: righe, tot: tot, totEur: totEur, totM: totM, agg: agg, g: g, unita: cfg.unita,
+        leader: function (nome, campo) {
+          var v = leader(agg[campo]);
+          return [nome, v ? v.chiave : '–', v ? 'con ' + perc(valore(v), totM) + ' (' + descrivi(v) + ')' : ''];
+        },
+        picco: function () {
+          return ['Giorno migliore', g.picco ? etichetta(valore(g.picco)) : '–', g.picco ? 'il ' + formatData(g.picco.d) : ''];
+        }
+      };
+      var dl = q('[data-r="kpi"]');
+      dl.textContent = '';
+      cfg.kpi(ctx).forEach(function (k) {
+        var div = document.createElement('div');
+        var dt = document.createElement('dt'); dt.textContent = k[0]; div.appendChild(dt);
+        var dd = document.createElement('dd'); dd.textContent = k[1]; div.appendChild(dd);
+        if (k[2]) { var s = document.createElement('dd'); s.className = 'sotto'; s.textContent = k[2]; div.appendChild(s); }
+        dl.appendChild(div);
+      });
+    }
+
+    function filtra() {
+      var da = inDa.value, a = inA.value;
+      return righeTutte.filter(function (r) {
+        if (da || a) {
+          if (!r.data) return false;
+          if (da && r.data < da) return false;
+          if (a && r.data > a) return false;
+        }
+        for (var i = 0; i < cfg.filtri.length; i++) {
+          var set = st.sel[cfg.filtri[i].campo];
+          if (set.size && !set.has(r[cfg.filtri[i].campo])) return false;
+        }
+        return true;
+      });
+    }
+
+    function applica() {
+      var sel = filtra();
+      render(sel);
+      q('[data-r="selezione"]').textContent = sel.length === righeTutte.length
+        ? cfg.tutte + ', nessun filtro attivo'
+        : fmt(sel.length) + ' ' + cfg.unita + ' su ' + fmt(righeTutte.length) + ' (filtri attivi)';
+    }
+
+    function segna(cont, attr, val) {
+      Array.prototype.forEach.call(cont.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset[attr] === val)); });
+    }
+
+    function rigaChips(campo, voci) {
+      var cont = q('[data-f="' + campo + '"]');
+      voci.forEach(function (v, i) {
+        var b = chip(v.chiave, v.n);
+        b.dataset.valore = v.chiave;
+        if (i >= CHIP_VISIBILI) b.classList.add('extra');
+        b.addEventListener('click', function () {
+          var set = st.sel[campo];
+          if (set.has(v.chiave)) set.delete(v.chiave); else set.add(v.chiave);
+          b.setAttribute('aria-pressed', String(set.has(v.chiave)));
+          applica();
+        });
+        cont.appendChild(b);
+      });
+      if (voci.length > CHIP_VISIBILI) {
+        var piu = chip('Mostra tutti (' + voci.length + ')');
+        piu.classList.add('altro');
+        piu.setAttribute('aria-expanded', 'false');
+        piu.removeAttribute('aria-pressed');
+        piu.addEventListener('click', function () {
+          var aperta = cont.classList.toggle('aperta');
+          piu.setAttribute('aria-expanded', String(aperta));
+          piu.firstChild.nodeValue = aperta ? 'Mostra meno' : 'Mostra tutti (' + voci.length + ')';
+        });
+        cont.appendChild(piu);
+      }
+    }
+
+    // Periodo
+    var cp = q('[data-r="periodo"]');
+    var anni = Array.from(new Set(righeTutte.filter(function (r) { return r.data; }).map(function (r) { return r.data.slice(0, 4); }))).sort();
+    [['tutto', 'Tutto'], ['7g', 'Ultimi 7 giorni'], ['30g', 'Ultimi 30 giorni'], ['mese', 'Questo mese'], ['mesescorso', 'Mese scorso']]
+      .concat(anni.map(function (a) { return [a, a]; }))
+      .forEach(function (p) {
+        var b = chip(p[1]);
+        b.dataset.preset = p[0];
+        b.addEventListener('click', function () {
+          st.preset = p[0];
+          var i = intervalloPreset(p[0]);
+          inDa.value = i[0]; inA.value = i[1];
+          segna(cp, 'preset', st.preset); applica();
+        });
+        cp.appendChild(b);
+      });
+    [inDa, inA].forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        st.preset = (inDa.value || inA.value) ? 'personalizzato' : 'tutto';
+        segna(cp, 'preset', st.preset); applica();
+      });
+    });
+    // Filtri per voce
+    cfg.filtri.forEach(function (f) {
+      var voci = aggrega(righeTutte, f.campo, 'n');
+      if (f.fisse) {
+        voci = f.fisse.map(function (c) {
+          var t = voci.filter(function (d) { return d.chiave === c; })[0];
+          return { chiave: c, n: t ? t.n : 0 };
+        });
+      }
+      rigaChips(f.campo, voci);
+    });
+    // Misura (solo pagine con importo)
+    var cm = q('[data-r="misura"]');
+    if (cm) {
+      [['n', 'Numero contratti'], ['eur', 'Importo €']].forEach(function (m) {
+        var b = chip(m[1]);
+        b.dataset.misura = m[0];
+        b.addEventListener('click', function () { st.misura = m[0]; segna(cm, 'misura', st.misura); applica(); });
+        cm.appendChild(b);
+      });
+      segna(cm, 'misura', st.misura);
+    }
+    q('[data-r="azzera"]').addEventListener('click', function () {
+      st.preset = 'tutto';
+      cfg.filtri.forEach(function (f) { st.sel[f.campo].clear(); });
+      inDa.value = ''; inA.value = '';
+      Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
+      segna(cp, 'preset', st.preset); applica();
+    });
+    segna(cp, 'preset', st.preset);
+    applica();
+
+    return {
+      stato: st, applica: applica, righe: righeTutte,
+      // I grafici disegnati mentre la pagina era nascosta vanno ridimensionati.
+      mostrata: function () { Object.keys(charts).forEach(function (k) { charts[k].resize(); }); }
+    };
+  }
+
+  /* ---------- Configurazione delle pagine collegate ---------- */
+  function mediana(v) {
+    if (!v.length) return null;
+    var s = v.slice().sort(function (a, b) { return a - b; }), m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  }
+
+  var FILTRI_BASE = [
+    { campo: 'categoria', nome: 'Prodotto', fisse: CATEGORIE },
+    { campo: 'gruppo', nome: 'Ufficio' },
+    { campo: 'regione', nome: 'Regione' }
+  ];
+  var BLOCCHI_BASE = [
+    { campo: 'categoria', titolo: 'Prodotto' },
+    { campo: 'gruppo', titolo: 'Ufficio' },
+    { campo: 'regione', titolo: 'Regione' }
+  ];
+
+  var CFG = {
+    lead: {
+      id: 'lead', titolo: 'Lead generate', unita: 'lead', colN: 'Lead', tutte: 'Tutte le lead',
+      titoloGiorno: 'Lead per giorno', importo: false,
+      filtri: FILTRI_BASE,
+      blocchi: [{ voci: BLOCCHI_BASE }],
+      kpi: function (c) {
+        var fv = c.agg.categoria.filter(function (d) { return d.chiave === 'FV'; })[0];
+        var nFv = fv ? fv.n : 0;
+        return [
+          ['Lead fotovoltaico', perc(nFv, c.tot), c.tot ? fmt(nFv) + ' lead' : ''],
+          c.leader('Prodotto principale', 'categoria'),
+          c.leader('Ufficio leader', 'gruppo'),
+          c.leader('Regione leader', 'regione'),
+          ['Media per giorno', c.g.giorni ? fmt((c.tot - c.g.senza) / c.g.giorni, 1) : '–', c.g.giorni ? 'su ' + fmt(c.g.giorni) + ' giorni con lead' : ''],
+          c.picco()
+        ];
+      },
+      piede: 'Dati letti dal foglio «LEAD TOTALE» (sola lettura). Prodotto: i nomi composti (x + y) contano nella categoria del primo prodotto; tutto ciò che non è FV, FV balcone, Clima, Caldaia o Batteria è in «Generico». I campi vuoti sono contati come «Non indicato».'
+    },
+    firmati: {
+      id: 'firmati', titolo: 'Contratti firmati', unita: 'contratti firmati', colN: 'Contratti', tutte: 'Tutti i contratti firmati',
+      titoloGiorno: 'Contratti firmati per giorno (data firma)', importo: true,
+      filtri: FILTRI_BASE.concat([{ campo: 'consulente', nome: 'Consulente' }]),
+      blocchi: [
+        { voci: BLOCCHI_BASE },
+        { voci: [{ campo: 'consulente', titolo: 'Consulente' }, { campo: 'segnalatore', titolo: 'Classifica segnalatori', classifica: true }] },
+        {
+          titolo: 'Stato pratica', voci: [
+            { campo: 'sopralluogo', titolo: 'Esito sopralluogo', grafico: false },
+            { campo: 'finanziaria', titolo: 'Esito finanziaria', grafico: false },
+            { campo: 'installazione', titolo: 'Esito installazione', grafico: false }
+          ]
+        }
+      ],
+      kpi: function (c) {
+        var conImporto = c.righe.filter(function (r) { return r.importo != null; }).length;
+        var gg = c.righe.filter(function (r) { return r.giorni != null; }).map(function (r) { return r.giorni; });
+        var med = mediana(gg);
+        var media = gg.length ? gg.reduce(function (s, x) { return s + x; }, 0) / gg.length : null;
+        return [
+          ['Importo totale', euro(c.totEur), 'IVA inclusa'],
+          ['Valore medio contratto', conImporto ? euro(c.totEur / conImporto) : '–', conImporto ? 'IVA inclusa, su ' + fmt(conImporto) + ' contratti' : ''],
+          c.leader('Prodotto principale', 'categoria'),
+          c.leader('Ufficio leader', 'gruppo'),
+          c.leader('Regione leader', 'regione'),
+          c.leader('Consulente leader', 'consulente'),
+          c.leader('Primo segnalatore', 'segnalatore'),
+          ['Da lead a firma', med != null ? fmt(med, med % 1 ? 1 : 0) + ' giorni' : '–', med != null ? 'mediana · media ' + fmt(media, 1) + ' giorni' : ''],
+          c.picco()
+        ];
+      },
+      piede: 'Dati letti dal foglio «VENDITE» (sola lettura). Ogni riga del foglio è un contratto: sono contati tutti, compresi quelli con un esito KO e i clienti con due impianti. Importi IVA inclusa. Periodo riferito alla data di firma. Prodotto: stessa regola delle lead (nei nomi composti vale il primo prodotto). In pagina non ci sono nomi di clienti, codici fiscali o telefoni.'
+    }
+  };
+
+  /* ---------- Pagine in attesa dei dati ---------- */
+  var PAGINE_VUOTE = {
+    firmati: { titolo: 'Contratti firmati', unita: 'contratti firmati' },
+    consolidati: { titolo: 'Contratti consolidati', unita: 'contratti consolidati' },
+    incassi: { titolo: 'Incassi', unita: 'incassi' },
+    pagamenti: { titolo: 'Pagamenti', unita: 'pagamenti' }
+  };
+
+  function paginaVuota(id, p) {
+    function chipsSpenti(voci) {
+      return voci.map(function (v) { return '<button type="button" class="chip" disabled>' + v + '</button>'; }).join('');
+    }
+    function riga(nome, voci) {
+      return '<div class="filtro-riga"><span class="filtro-nome">' + nome + '</span><div class="chips">' + chipsSpenti(voci) + '</div></div>';
+    }
+    function blocco(titolo) {
+      return '<section class="blocco"><h2>' + titolo + '</h2><div class="grafico vuoto">In attesa dei dati</div>' +
+        '<table><thead><tr><th scope="col">' + titolo + '</th><th scope="col" class="num">N.</th><th scope="col" class="num">%</th></tr></thead>' +
+        '<tbody><tr><td class="nonind">–</td><td class="num">–</td><td class="num">–</td></tr></tbody></table></section>';
+    }
+    function kpi(nome) { return '<div><dt>' + nome + '</dt><dd>–</dd></div>'; }
+    $('pag-' + id).innerHTML =
+      '<h1>' + p.titolo + '</h1>' +
+      '<p class="attesa">Pagina pronta ma ancora vuota: in attesa del collegamento del file dati e delle regole di calcolo.</p>' +
+      '<div class="filtri" aria-label="Filtri (non ancora attivi)">' +
+        riga('Periodo', ['Tutto', 'Ultimi 7 giorni', 'Ultimi 30 giorni', 'Questo mese', 'Mese scorso']) +
+        riga('Prodotto', CATEGORIE) +
+        riga('Ufficio', ['Tutti gli uffici']) +
+        riga('Regione', ['Tutte le regioni']) +
+        '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" disabled>Azzera filtri</button></div>' +
+      '</div>' +
+      '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande">–</p>' +
+        '<p class="periodo">dal – al –</p><p class="selezione">Nessun dato collegato (' + p.unita + ')</p></div>' +
+        '<dl class="kpi">' + kpi('Prodotto principale') + kpi('Ufficio leader') + kpi('Regione leader') + kpi('Media per giorno') + '</dl></section>' +
+      '<section class="blocco"><h2>' + p.titolo + ' per giorno</h2><div class="grafico alto vuoto">In attesa dei dati</div></section>' +
+      '<div class="tre">' + blocco('Prodotto') + blocco('Ufficio') + blocco('Regione') + '</div>';
+  }
+
+  /* ---------- Pagina PAGAMENTI: venduto, incassato da S.E. srl, uscite per persona, margine ---------- */
+  var MESI = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+  var COLORE_USCITE = '#fb923c';
+  function meseTxt(ym) { return /^\d{4}-\d{2}$/.test(ym || '') ? MESI[+ym.slice(5) - 1] + ' ' + ym.slice(0, 4) : (ym || NON_IND); }
+  function som(righe, campo) { return righe.reduce(function (s, r) { return s + (r[campo] || 0); }, 0); }
+  function cella(tr, testo, classe) { var c = tr.insertCell(); if (classe) c.className = classe; c.textContent = testo; return c; }
+  function ordini(n) { return fmt(n) + (n === 1 ? ' ordine' : ' ordini'); }
+
+  function creaPagamenti(righeTutte) {
+    var el = $('pag-pagamenti');
+    var FILTRI = [
+      { campo: 'mese', nome: 'Periodo', etichetta: meseTxt, perChiave: true },
+      { campo: 'categoria', nome: 'Prodotto' },
+      { campo: 'area', nome: 'Area' },
+      { campo: 'venditore', nome: 'Venditore' },
+      { campo: 'stato', nome: 'Stato' }
+    ];
+    var sel = {}, charts = {};
+    FILTRI.forEach(function (f) { sel[f.campo] = new Set(); });
+    function q(s) { return el.querySelector(s); }
+    function tabella(nome, colonne) {
+      return '<div class="scorri"><table data-t="' + nome + '"><thead><tr>' + colonne.map(function (c) {
+        return '<th scope="col"' + (c[1] ? ' class="' + c[1] + '"' : '') + '>' + c[0] + '</th>';
+      }).join('') + '</tr></thead><tbody></tbody></table></div>';
+    }
+    var COL_SINTESI = [['Ordini', 'num'], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'], ['Uscite', 'num eur'], ['Margine', 'num eur'], ['Incassato da definire', 'num eur']];
+
+    var h = '<h1>Pagamenti</h1><search class="filtri" aria-label="Filtri">';
+    FILTRI.forEach(function (f) {
+      h += '<div class="filtro-riga"><span class="filtro-nome">' + f.nome + '</span><div class="chips" data-f="' + f.campo + '" role="group" aria-label="' + f.nome + '"></div></div>';
+    });
+    h += '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="azzera">Azzera filtri</button>' +
+      '<span class="nota">Periodo = mese dell\'invito a fatturare. Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte.</span></div></search>' +
+      '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande" data-r="totale">–</p>' +
+      '<p class="importo-totale" data-r="importo"></p><p class="periodo" data-r="periodo-txt">dal – al –</p>' +
+      '<p class="selezione" data-r="selezione" aria-live="polite"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
+      '<section class="blocco"><h2>Incassato da S.E. srl per mese di fattura: uscite, margine e quota da definire</h2>' +
+      '<div class="grafico alto"><canvas data-r="graf-mese" role="img" aria-label="Grafico: incassato per mese diviso in uscite, margine e quota da definire"></canvas></div>' +
+      tabella('mese', [['Mese fattura', '']].concat(COL_SINTESI)) + '</section>' +
+      '<h2 class="titolo-gruppo">Quanto spendiamo e per chi</h2>' +
+      '<section class="blocco largo"><h2>Persone</h2>' +
+      tabella('persone', [['Persona', ''], ['Ruolo', ''], ['Tipo di contratto', ''], ['Ordini', 'num'], ['Pagato', 'num eur'], ['Modalità', ''], ['Nota', '']]) + '</section>' +
+      '<div class="tre"><section class="blocco largo"><h2>Modalità di pagamento</h2>' + tabella('modalita', [['Modalità', ''], ['Compensi', 'num'], ['%', 'num'], ['Importo', 'num eur']]) + '</section>' +
+      '<section class="blocco largo"><h2>Tipo di contratto</h2>' + tabella('tipo', [['Ruolo · contratto', ''], ['Ordini', 'num'], ['%', 'num'], ['Importo', 'num eur']]) + '</section></div>' +
+      '<h2 class="titolo-gruppo">Venduto, incassato, uscite e margine</h2>' +
+      '<div class="tre"><section class="blocco largo"><h2>Prodotto</h2>' + tabella('categoria', [['Prodotto', '']].concat(COL_SINTESI)) + '</section>' +
+      '<section class="blocco largo"><h2>Area</h2>' + tabella('area', [['Area', '']].concat(COL_SINTESI)) + '</section></div>' +
+      '<section class="blocco largo"><h2>Dettaglio ordini</h2>' +
+      tabella('dettaglio', [['Riga', 'num'], ['Mese fattura', ''], ['Data firma', ''], ['Prodotto', ''], ['Area', ''], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'],
+        ['Segnalatore', ''], ['Contratto', ''], ['Compenso segn.', 'num eur'], ['Modalità', ''], ['Venditore', ''], ['Compenso vend.', 'num eur'], ['Uscite', 'num eur'], ['Margine', 'num eur']]) + '</section>' +
+      '<p class="piede">Dati letti dal foglio «Riepilogo Totale» (sola lettura). Venduto = totale ordine IVA inclusa. Incassato da S.E. srl = gettone di vendita, imponibile IVA esclusa. ' +
+      'Uscite = compensi a segnalatori e venditori, comprese le voci a zero. Margine = gettone imponibile meno uscite. ' +
+      'Gli ordini «incassati, da pagare alle persone» non hanno ancora compensi nel file: il loro gettone è contato nell\'incassato, ma uscite e margine restano fuori dai totali finché il file non li riporta. ' +
+      'In pagina non ci sono nomi di clienti né codici ordine.</p>';
+    el.innerHTML = h;
+
+    function corpo(nome) { var tb = q('[data-t="' + nome + '"] tbody'); tb.textContent = ''; return tb; }
+    function riepilogo(righe) {
+      var def = righe.filter(function (r) { return !r.daDefinire; });
+      var att = righe.filter(function (r) { return r.daDefinire; });
+      return {
+        n: righe.length, nDef: def.length, nAtt: att.length,
+        venduto: som(righe, 'venduto'), gettone: som(righe, 'gettone'), gettDef: som(def, 'gettone'), gettAtt: som(att, 'gettone'),
+        seg: som(def, 'segCompenso'), ven: som(def, 'venCompenso'), uscite: som(def, 'uscita'), margine: som(def, 'margine')
+      };
+    }
+    function gruppi(righe, campo) {
+      var m = new Map();
+      righe.forEach(function (r) { if (!m.has(r[campo])) m.set(r[campo], []); m.get(r[campo]).push(r); });
+      return Array.from(m.keys()).map(function (k) { var t = riepilogo(m.get(k)); t.chiave = k; return t; });
+    }
+    function rigaSintesi(tb, etichetta, t, classe) {
+      var tr = tb.insertRow(); if (classe) tr.className = classe;
+      cella(tr, etichetta);
+      cella(tr, fmt(t.n), 'num'); cella(tr, euro(t.venduto), 'num eur'); cella(tr, euro(t.gettone), 'num eur');
+      cella(tr, t.nDef ? euro(t.uscite) : 'da definire', 'num eur'); cella(tr, t.nDef ? euro(t.margine) : 'da definire', 'num eur');
+      cella(tr, t.nAtt ? euro(t.gettAtt) : '–', 'num eur');
+    }
+    function sintesi(nome, righe, campo, etichetta, perChiave) {
+      var dati = gruppi(righe, campo).sort(function (a, b) {
+        return perChiave ? String(a.chiave).localeCompare(String(b.chiave)) : b.gettone - a.gettone;
+      });
+      var tb = corpo(nome);
+      dati.forEach(function (t) { rigaSintesi(tb, etichetta ? etichetta(t.chiave) : t.chiave, t); });
+      rigaSintesi(tb, 'Totale', riepilogo(righe), 'riga-totale');
+      return dati;
+    }
+
+    function persone(righe) {
+      var m = new Map();
+      function voce(nome, ruolo) {
+        var k = ruolo + '|' + nome, v = m.get(k);
+        if (!v) { v = { nome: nome, ruolo: ruolo, ordini: 0, pagato: 0, daPagare: 0, attesa: 0, comeVenditore: 0, tipi: new Set(), modi: new Set() }; m.set(k, v); }
+        return v;
+      }
+      righe.forEach(function (r) {
+        var s = voce(r.segnalatore, 'Segnalatore'), v = voce(r.venditore, 'Venditore');
+        s.ordini++; v.ordini++;
+        if (r.daDefinire) { s.attesa++; v.attesa++; return; }
+        if (r.segTipo) s.tipi.add(r.segTipo);
+        if (r.venTipo) v.tipi.add(r.venTipo);
+        s.pagato += r.segCompenso || 0; v.pagato += r.venCompenso || 0;
+        if (r.segCompenso > 0 && r.segModalita) s.modi.add(r.segModalita);
+        if (r.venCompenso > 0 && r.venModalita) v.modi.add(r.venModalita);
+        if (r.segMese === 'DA PAGARE') s.daPagare += r.segCalcolato || 0;
+        if (!(r.segCompenso > 0) && r.segnalatore === r.venditore && r.venCompenso > 0) s.comeVenditore++;
+      });
+      var tb = corpo('persone');
+      Array.from(m.values()).sort(function (a, b) {
+        return b.pagato - a.pagato || b.daPagare - a.daPagare || b.ordini - a.ordini || a.nome.localeCompare(b.nome, 'it');
+      }).forEach(function (p) {
+        var note = [];
+        if (p.daPagare > 0) note.push('Da pagare: ' + euro(p.daPagare));
+        if (p.attesa) note.push(ordini(p.attesa) + (p.attesa === 1 ? ' incassato' : ' incassati') + ', compenso da definire');
+        if (p.comeVenditore) note.push('Compenso pagato come venditore');
+        if (!p.pagato && !note.length) note.push('Nessun compenso previsto');
+        var tr = tb.insertRow();
+        cella(tr, p.nome); cella(tr, p.ruolo); cella(tr, Array.from(p.tipi).join(', ') || '–');
+        cella(tr, fmt(p.ordini), 'num'); cella(tr, euro(p.pagato), 'num eur' + (p.pagato ? '' : ' zero'));
+        cella(tr, Array.from(p.modi).join(', ') || '–'); cella(tr, note.join(' · '), 'nonind');
+      });
+    }
+
+    function compensi(righe) {
+      // Un compenso = una voce segnalatore o venditore di un ordine con uscite definite (anche a zero).
+      var modi = new Map(), tipi = new Map(), totN = 0, totEur = 0;
+      function somma(m, k, eur) { var v = m.get(k); if (!v) { v = { chiave: k, n: 0, eur: 0 }; m.set(k, v); } v.n++; v.eur += eur; }
+      righe.forEach(function (r) {
+        if (r.daDefinire) return;
+        [['Segnalatore', r.segTipo, r.segCompenso || 0, r.segModalita], ['Venditore', r.venTipo, r.venCompenso || 0, r.venModalita]].forEach(function (c) {
+          totN++; totEur += c[2];
+          somma(modi, c[2] > 0 ? (c[3] || NON_IND) : 'Nessun compenso (zero)', c[2]);
+          somma(tipi, c[0] + ' · ' + (c[1] || NON_IND), c[2]);
+        });
+      });
+      [['modalita', modi], ['tipo', tipi]].forEach(function (t) {
+        var tb = corpo(t[0]);
+        Array.from(t[1].values()).sort(function (a, b) { return b.eur - a.eur || b.n - a.n; }).forEach(function (d) {
+          var tr = tb.insertRow();
+          cella(tr, d.chiave); cella(tr, fmt(d.n), 'num'); cella(tr, perc(d.eur, totEur), 'num'); cella(tr, euro(d.eur), 'num eur' + (d.eur ? '' : ' zero'));
+        });
+      });
+    }
+
+    function dettaglio(righe) {
+      var tb = corpo('dettaglio');
+      righe.slice().sort(function (a, b) { return String(a.mese).localeCompare(String(b.mese)) || a.riga - b.riga; }).forEach(function (r) {
+        var tr = tb.insertRow(), att = r.daDefinire;
+        cella(tr, fmt(r.riga), 'num'); cella(tr, meseTxt(r.mese)); cella(tr, r.dataFirma ? formatData(r.dataFirma) : '–');
+        cella(tr, r.categoria); cella(tr, r.area);
+        cella(tr, euro(r.venduto || 0), 'num eur'); cella(tr, euro(r.gettone || 0), 'num eur');
+        cella(tr, r.segnalatore); cella(tr, att ? '–' : (r.segTipo || '–'));
+        var seg = att ? 'da definire' : euro(r.segCompenso || 0);
+        if (!att && r.segMese === 'DA PAGARE') seg += ' (da pagare ' + euro(r.segCalcolato || 0) + ')';
+        cella(tr, seg, 'num eur' + (!att && r.segCompenso > 0 ? '' : ' zero'));
+        cella(tr, att ? '–' : (r.segCompenso > 0 ? (r.segModalita || '–') : (r.segMese === 'DA PAGARE' ? 'DA PAGARE' : 'NESSUNA')));
+        cella(tr, r.venditore);
+        cella(tr, att ? 'da definire' : euro(r.venCompenso || 0), 'num eur' + (!att && r.venCompenso > 0 ? '' : ' zero'));
+        cella(tr, att ? 'da definire' : euro(r.uscita || 0), 'num eur' + (att ? ' zero' : ''));
+        cella(tr, att ? 'da definire' : euro(r.margine || 0), 'num eur' + (att ? ' zero' : ''));
+      });
+    }
+
+    function grafico(mesi) {
+      if (charts.mese) charts.mese.destroy();
+      function serie(nome, campo, colore) { return { label: nome, data: mesi.map(function (t) { return Math.round(t[campo] * 100) / 100; }), backgroundColor: colore, borderRadius: 3 }; }
+      charts.mese = new Chart(q('[data-r="graf-mese"]'), {
+        type: 'bar',
+        data: {
+          labels: mesi.map(function (t) { return meseTxt(t.chiave); }),
+          datasets: [serie('Uscite', 'uscite', COLORE_USCITE), serie('Margine', 'margine', COLORE), serie('Incassato, uscite da definire', 'gettAtt', COLORE_ND)]
+        },
+        options: Object.assign({}, baseOpt, {
+          plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ': ' + euro(c.parsed.y); } } } },
+          scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { callback: function (v) { return fmt(v) + ' €'; } } } }
+        })
+      });
+    }
+
+    function filtra() {
+      return righeTutte.filter(function (r) {
+        for (var i = 0; i < FILTRI.length; i++) {
+          var set = sel[FILTRI[i].campo];
+          if (set.size && !set.has(r[FILTRI[i].campo])) return false;
+        }
+        return true;
+      });
+    }
+
+    function applica() {
+      var righe = filtra(), t = riepilogo(righe);
+      q('[data-r="totale"]').textContent = fmt(t.n);
+      q('[data-r="importo"]').textContent = 'ordini · venduto ' + euro(t.venduto) + ' IVA inclusa';
+      var firme = righe.filter(function (r) { return r.dataFirma; }).map(function (r) { return r.dataFirma; }).sort();
+      var mesi = righe.filter(function (r) { return /^\d{4}-\d{2}$/.test(r.mese || ''); }).map(function (r) { return r.mese; }).sort();
+      q('[data-r="periodo-txt"]').textContent = firme.length ? 'firme dal ' + formatData(firme[0]) + ' al ' + formatData(firme[firme.length - 1]) : 'nessun dato con questi filtri';
+      q('[data-r="selezione"]').textContent = (mesi.length ? 'Inviti a fatturare da ' + meseTxt(mesi[0]) + ' a ' + meseTxt(mesi[mesi.length - 1]) + ' · ' : '') +
+        (righe.length === righeTutte.length ? 'tutti gli ordini, nessun filtro attivo' : ordini(righe.length) + ' su ' + fmt(righeTutte.length) + ' (filtri attivi)');
+      var daPag = righe.filter(function (r) { return !r.daDefinire && r.segMese === 'DA PAGARE'; });
+      var suDef = t.nDef ? 'su ' + ordini(t.nDef) + ' con uscite definite' : '';
+      var kpi = [
+        ['Venduto', euro(t.venduto), 'IVA inclusa'],
+        ['Incassato da S.E. srl', euro(t.gettone), 'gettone IVA esclusa · ' + perc(t.gettone, t.venduto) + ' del venduto'],
+        ['Uscite totali', t.nDef ? euro(t.uscite) : 'da definire', t.nDef ? perc(t.uscite, t.gettDef) + ' del gettone, ' + suDef : ''],
+        ['Uscite segnalatori', t.nDef ? euro(t.seg) : '–', t.nDef ? perc(t.seg, t.uscite) + ' delle uscite' : ''],
+        ['Uscite venditori', t.nDef ? euro(t.ven) : '–', t.nDef ? perc(t.ven, t.uscite) + ' delle uscite' : ''],
+        ['Margine S.E. srl', t.nDef ? euro(t.margine) : 'da definire', t.nDef ? perc(t.margine, t.gettDef) + ' del gettone, ' + suDef : ''],
+        ['Incassato, da pagare alle persone', euro(t.gettAtt), t.nAtt ? ordini(t.nAtt) + ': uscite e margine da definire' : 'nessun ordine in attesa'],
+        ['Segnalatori da pagare', euro(som(daPag, 'segCalcolato')), daPag.length ? ordini(daPag.length) + ' segnati «DA PAGARE»' : 'nessuno']
+      ];
+      var dl = q('[data-r="kpi"]');
+      dl.textContent = '';
+      kpi.forEach(function (k) {
+        var div = document.createElement('div');
+        var dt = document.createElement('dt'); dt.textContent = k[0]; div.appendChild(dt);
+        var dd = document.createElement('dd'); dd.textContent = k[1]; div.appendChild(dd);
+        if (k[2]) { var s = document.createElement('dd'); s.className = 'sotto'; s.textContent = k[2]; div.appendChild(s); }
+        dl.appendChild(div);
+      });
+      grafico(sintesi('mese', righe, 'mese', meseTxt, true));
+      persone(righe); compensi(righe);
+      sintesi('categoria', righe, 'categoria'); sintesi('area', righe, 'area');
+      dettaglio(righe);
+    }
+
+    FILTRI.forEach(function (f) {
+      var cont = q('[data-f="' + f.campo + '"]');
+      var voci = aggrega(righeTutte, f.campo, 'n');
+      if (f.perChiave) voci.sort(function (a, b) { return String(a.chiave).localeCompare(String(b.chiave)); });
+      voci.forEach(function (v) {
+        var b = chip(f.etichetta ? f.etichetta(v.chiave) : v.chiave, v.n);
+        b.dataset.valore = v.chiave;
+        b.addEventListener('click', function () {
+          var set = sel[f.campo];
+          if (set.has(v.chiave)) set.delete(v.chiave); else set.add(v.chiave);
+          b.setAttribute('aria-pressed', String(set.has(v.chiave)));
+          applica();
+        });
+        cont.appendChild(b);
+      });
+    });
+    q('[data-r="azzera"]').addEventListener('click', function () {
+      FILTRI.forEach(function (f) { sel[f.campo].clear(); });
+      Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
+      applica();
+    });
+    applica();
+    return { righe: righeTutte, applica: applica, riepilogo: riepilogo, mostrata: function () { Object.keys(charts).forEach(function (k) { charts[k].resize(); }); } };
+  }
+
+  function collegaPagamenti(dati) {
+    dati.righe.forEach(function (r) {
+      r.categoria = categoriaProdotto(r.prodotto);
+      r.stato = r.daDefinire ? 'Incassato, da pagare alle persone' : 'Uscite definite';
+      if (!r.mese) r.mese = NON_IND;
+    });
+    AGGIORNAMENTI.pagamenti = dati.ultimoAggiornamento;
+    PAGINE.pagamenti = creaPagamenti(dati.righe);
+    if (dati.righe.length !== dati.totaleRighe) {
+      errore('Attenzione (Pagamenti): le righe lette (' + fmt(dati.righe.length) + ') non coincidono con il totale dichiarato (' + fmt(dati.totaleRighe) + ').');
+    }
+    if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
+  }
+
+  function mostraAggiornamento() {
+    var t = $('ultimo-aggiornamento'), s = AGGIORNAMENTI[paginaAttiva];
+    t.textContent = s ? formatDataOra(s) : 'nessun dato collegato';
+    if (s) t.setAttribute('datetime', s); else t.removeAttribute('datetime');
+  }
+
+  function mostraPagina(id) {
+    if (!$('pag-' + id)) id = 'lead';
+    paginaAttiva = id;
+    Array.prototype.forEach.call(document.querySelectorAll('.pagina'), function (el) { el.hidden = el.id !== 'pag-' + id; });
+    Array.prototype.forEach.call(document.querySelectorAll('.scheda'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.pagina === id));
+    });
+    if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+    mostraAggiornamento();
+    if (PAGINE[id]) PAGINE[id].mostrata();
+  }
+
+  function iniziaPagine() {
+    Object.keys(PAGINE_VUOTE).forEach(function (id) { paginaVuota(id, PAGINE_VUOTE[id]); });
+    Array.prototype.forEach.call(document.querySelectorAll('.scheda'), function (b) {
+      b.addEventListener('click', function () { mostraPagina(b.dataset.pagina); });
+    });
+    window.addEventListener('hashchange', function () { mostraPagina(location.hash.slice(1)); });
+    mostraPagina(location.hash.slice(1) || 'lead');
+  }
+
+  /* ---------- Avvio ---------- */
+  function errore(msg) { var a = $('avviso'); a.hidden = false; a.textContent = (a.textContent ? a.textContent + ' ' : '') + msg; }
+
+  function collega(id, dati, campoData) {
+    dati.righe.forEach(function (r) {
+      r.categoria = categoriaProdotto(r.prodotto);
+      if (campoData !== 'data') r.data = r[campoData];
+    });
+    AGGIORNAMENTI[id] = dati.ultimoAggiornamento;
+    PAGINE[id] = creaPagina(CFG[id], dati.righe);
+    if (dati.righe.length !== dati.totaleRighe) {
+      errore('Attenzione (' + CFG[id].titolo + '): le righe lette (' + fmt(dati.righe.length) + ') non coincidono con il totale dichiarato (' + fmt(dati.totaleRighe) + ').');
+    }
+    if (paginaAttiva === id) { mostraAggiornamento(); PAGINE[id].mostrata(); }
+  }
+
+  function carica(id, globale, file, campoData, obbligatorio) {
+    // campoData: nome del campo data della pagina, oppure una funzione che collega i dati da sé.
+    var fn = typeof campoData === 'function' ? campoData : function (d) { collega(id, d, campoData); };
+    if (window[globale]) { fn(window[globale]); return; }
+    if (location.protocol.indexOf('http') === 0) {
+      fetch('dati-dashboard/' + file).then(function (r) { return r.json(); })
+        .then(fn)
+        .catch(function () { if (obbligatorio) errore('Impossibile leggere i dati (' + file + ').'); });
+    } else if (obbligatorio) {
+      errore('File dei dati non trovato: esegui prima lo script di estrazione.');
+    }
+  }
+
+  iniziaPagine();
+  carica('lead', 'LEAD_DATA', 'lead.json', 'data', true);
+  carica('firmati', 'VENDITE_DATA', 'vendite.json', 'dataFirma', false);
+  carica('pagamenti', 'PAGAMENTI_DATA', 'pagamenti.json', collegaPagamenti, false);
+  window.Dash = { pagine: PAGINE, categoriaProdotto: categoriaProdotto };
+  window.LeadDash = { dati: window.LEAD_DATA, categoriaProdotto: categoriaProdotto };
+})();
