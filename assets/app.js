@@ -67,6 +67,43 @@
     return null;
   }
 
+  // Nome di regione senza accenti, spazi e trattini: serve ad abbinare i dati alle sagome della cartina.
+  function normReg(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/[^A-Z]/g, ''); }
+
+  // Confronto con il periodo precedente. tipo: 'rel' = variazione %, 'pp' = punti percentuali, 'relinv' = % dove scendere è meglio.
+  function variazione(cur, prev, tipo) {
+    if (cur == null || prev == null || isNaN(cur) || isNaN(prev)) return null;
+    var d;
+    if (tipo === 'pp') d = cur - prev;
+    else { if (!prev) return null; d = (cur - prev) * 100 / prev; }
+    var unita = tipo === 'pp' ? ' punti' : '%';
+    if (Math.abs(d) < 0.05) return { testo: '= invariato', classe: 'pari' };
+    var su = d > 0, bene = tipo === 'relinv' ? !su : su;
+    return { testo: (su ? '▲ +' : '▼ −') + fmt(Math.abs(d), 1) + unita, classe: bene ? 'su' : 'giu' };
+  }
+  function aggiungiDelta(div, v, extra) {
+    var s = document.createElement('dd');
+    s.className = 'sotto delta ' + v.classe; s.textContent = v.testo + (extra || '');
+    div.appendChild(s);
+  }
+  // Sposta una data di n mesi; l'ultimo giorno del mese resta l'ultimo giorno del mese.
+  function spostaMese(iso, n) {
+    var p = iso.split('-'), y = +p[0], m = +p[1] - 1, g = +p[2];
+    var ultimo = new Date(y, m + 1, 0).getDate() === g, fine = new Date(y, m + n + 1, 0).getDate();
+    return isoLocale(new Date(y, m + n, ultimo ? fine : Math.min(g, fine)));
+  }
+  // Periodo di confronto: mese o anno precedente per i pulsanti mese/anno, altrimenti lo stesso numero di giorni subito prima.
+  function periodoPrecedente(da, a, preset) {
+    if (!da || !a) return null;
+    var oggi = isoLocale(new Date()), fine = a > oggi ? oggi : a;
+    if (fine < da) return null;
+    if (preset === 'mesescorso') return { da: spostaMese(da, -1), a: spostaMese(fine, -1), nome: 'sul mese precedente' };
+    if (preset === 'mese') return { da: spostaMese(da, -1), a: spostaMese(fine, -1), nome: 'sullo stesso periodo del mese precedente' };
+    if (/^\d{4}$/.test(preset)) return { da: spostaMese(da, -12), a: spostaMese(fine, -12), nome: "sullo stesso periodo dell'anno precedente" };
+    var n = Math.round((new Date(fine + 'T00:00:00Z') - new Date(da + 'T00:00:00Z')) / 86400000) + 1;
+    return { da: addGiorni(da, -n), a: addGiorni(da, -1), nome: n === 1 ? 'sul giorno precedente' : 'sui ' + fmt(n) + ' giorni precedenti' };
+  }
+
   if (window.Chart) {
     Chart.defaults.color = '#a1a1aa';
     Chart.defaults.borderColor = '#26262b';
@@ -154,8 +191,13 @@
   /* ---------- Pagina collegata ai dati (motore comune a LEAD e CONTRATTI FIRMATI) ---------- */
   function creaPagina(cfg, righeTutte) {
     var el = $('pag-' + cfg.id);
-    var st = { preset: 'tutto', misura: 'n', sel: {} };
-    var charts = {};
+    var st = { preset: 'tutto', misura: 'n', gran: 'giorno', sel: {} };
+    var charts = {}, mappe = {};
+    // Andamento: su periodi lunghi (oltre 180 giorni) si parte dalle barre per settimana.
+    (function () {
+      var d = righeTutte.filter(function (r) { return r.data; }).map(function (r) { return r.data; }).sort();
+      if (d.length && (new Date(d[d.length - 1]) - new Date(d[0])) / 86400000 > 180) st.gran = 'settimana';
+    })();
     cfg.filtri.forEach(function (f) { st.sel[f.campo] = new Set(); });
     function q(s) { return el.querySelector(s); }
 
@@ -170,17 +212,20 @@
       h += '<div class="filtro-riga"><span class="filtro-nome">Misura</span><div class="chips" data-r="misura" role="group" aria-label="Misura"></div></div>';
     }
     h += '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="azzera">Azzera filtri</button>' +
-      '<span class="nota">Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte.' +
+      '<span class="nota">Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte. Clic su una barra dei grafici o su una regione della cartina = filtro.' +
       (cfg.importo ? ' Grafici, classifiche e percentuali seguono la misura scelta.' : '') + '</span></div></search>' +
       '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande" data-r="totale">–</p>' +
       '<p class="importo-totale" data-r="importo" hidden></p><p class="periodo" data-r="periodo-txt">dal – al –</p>' +
-      '<p class="selezione" data-r="selezione" aria-live="polite"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
-      '<section class="blocco"><h2>' + cfg.titoloGiorno + '</h2><div class="grafico alto"><canvas data-r="graf-giorno" role="img" aria-label="Grafico: ' + cfg.titoloGiorno + '"></canvas></div></section>';
+      '<p class="selezione" data-r="selezione" aria-live="polite"></p><p class="delta pari" data-r="delta"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
+      '<section class="blocco"><div class="blocco-testa"><h2 data-r="tit-and"></h2><div class="chips" data-r="gran" role="group" aria-label="Raggruppa per"></div></div>' +
+      '<div class="grafico alto"><canvas data-r="graf-giorno" role="img" aria-label="Grafico: andamento nel tempo"></canvas></div></section>';
     cfg.blocchi.forEach(function (gruppo) {
       if (gruppo.titolo) h += '<h2 class="titolo-gruppo">' + gruppo.titolo + '</h2>';
       h += '<div class="tre">';
       gruppo.voci.forEach(function (b) {
         h += '<section class="blocco" data-b="' + b.campo + '"><h2>' + b.titolo + '</h2>' +
+          (b.mappa && window.ITALIA ? '<div class="mappa" data-m="' + b.campo + '"></div><p class="mappa-info" aria-live="polite"></p>' +
+            '<p class="mappa-scala" aria-hidden="true"><span>meno</span><i></i><span>più</span></p>' : '') +
           (b.grafico === false ? '' : '<div class="grafico"><canvas role="img" aria-label="Grafico per ' + b.titolo + '"></canvas></div>') +
           '<table><thead><tr><th scope="col">' + b.titolo + '</th><th scope="col" class="num">' + cfg.colN + '</th><th scope="col" class="num">%</th>' +
           (cfg.importo ? '<th scope="col" class="num eur">Importo</th>' : '') + '</tr></thead><tbody></tbody></table></section>';
@@ -192,6 +237,84 @@
 
     var inDa = $(cfg.id + '-da'), inA = $(cfg.id + '-a');
     var conta = contatore(q('.totale'));
+
+    // Clic su una barra o su una regione della cartina = stesso effetto del pulsante del filtro.
+    function sincronizza(campo) {
+      Array.prototype.forEach.call(el.querySelectorAll('[data-f="' + campo + '"] .chip[data-valore]'), function (b) {
+        b.setAttribute('aria-pressed', String(st.sel[campo].has(b.dataset.valore)));
+      });
+    }
+    function alterna(campo, chiave) {
+      var set = st.sel[campo];
+      if (!set) return;
+      if (set.has(chiave)) set.delete(chiave); else set.add(chiave);
+      sincronizza(campo); applica();
+    }
+
+    // Andamento: barre per giorno, per settimana (dal lunedì) o per mese.
+    function secchio(iso) {
+      if (st.gran === 'mese') return iso.slice(0, 7);
+      if (st.gran === 'settimana') return addGiorni(iso, -((new Date(iso + 'T00:00:00Z').getUTCDay() + 6) % 7));
+      return iso;
+    }
+    function dopoSecchio(k) {
+      if (st.gran === 'mese') { var y = +k.slice(0, 4), mm = +k.slice(5); return mm === 12 ? (y + 1) + '-01' : y + '-' + due(mm + 1); }
+      return addGiorni(k, st.gran === 'settimana' ? 7 : 1);
+    }
+    function nomeSecchio(k) { return st.gran === 'mese' ? meseTxt(k) : formatData(k); }
+    function titoloSecchio(k) { return st.gran === 'settimana' ? 'Settimana dal ' + formatData(k) + ' al ' + formatData(addGiorni(k, 6)) : nomeSecchio(k); }
+    var cg = q('[data-r="gran"]');
+    [['giorno', 'Giorno'], ['settimana', 'Settimana'], ['mese', 'Mese']].forEach(function (x) {
+      var b = chip(x[1]);
+      b.dataset.gran = x[0];
+      b.addEventListener('click', function () { st.gran = x[0]; segna(cg, 'gran', st.gran); perGiorno(filtra()); });
+      cg.appendChild(b);
+    });
+    segna(cg, 'gran', st.gran);
+
+    // Cartina dell'Italia: ogni regione è colorata in base al suo valore; il clic la usa come filtro.
+    function creaMappa(b) {
+      var box = q('[data-m="' + b.campo + '"]'), info = box.nextElementSibling, NS = 'http://www.w3.org/2000/svg', base = '';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', window.ITALIA.vb); svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', 'Cartina delle regioni');
+      var forme = window.ITALIA.regioni.map(function (r) {
+        var p = document.createElementNS(NS, 'path'), f = { nome: r.n, norm: normReg(r.n), el: p, dato: null, testo: r.n };
+        p.setAttribute('d', r.d); p.setAttribute('tabindex', '0'); p.setAttribute('role', 'button');
+        function scegli() { if (f.dato) alterna(b.campo, f.dato.chiave); }
+        p.addEventListener('click', scegli);
+        p.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); scegli(); } });
+        ['mouseenter', 'focus'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = f.testo; info.classList.add('viva'); }); });
+        ['mouseleave', 'blur'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = base; info.classList.remove('viva'); }); });
+        svg.appendChild(p);
+        return f;
+      });
+      box.appendChild(svg);
+      return {
+        aggiorna: function (dati, totM) {
+          var idx = {}, max = 0, nd = null, fuori = 0;
+          dati.forEach(function (d) { if (d.chiave === NON_IND) nd = d; else idx[normReg(d.chiave)] = d; });
+          forme.forEach(function (f) {
+            f.dato = idx[f.norm] || null;
+            if (f.dato) { max = Math.max(max, valore(f.dato)); delete idx[f.norm]; }
+          });
+          Object.keys(idx).forEach(function (k) { fuori += valore(idx[k]); });
+          forme.forEach(function (f) {
+            var v = f.dato ? valore(f.dato) : 0, k = max && v ? 0.12 + 0.88 * Math.sqrt(v / max) : 0;
+            f.el.style.fill = v ? 'rgb(' + Math.round(40 + 144 * k) + ',' + Math.round(46 + 199 * k) + ',' + Math.round(34 + 26 * k) + ')' : '';
+            f.el.classList.toggle('vuota', !f.dato);
+            f.el.classList.toggle('attiva', !!f.dato && st.sel[b.campo].has(f.dato.chiave));
+            f.testo = f.nome + ': ' + (f.dato ? etichetta(v) + ' · ' + perc(v, totM) : 'nessun dato');
+            f.el.setAttribute('aria-label', f.testo);
+          });
+          base = 'Clicca una regione per filtrare.' + (nd ? ' Senza regione: ' + etichetta(valore(nd)) + '.' : '') +
+            (fuori ? ' Non sulla cartina: ' + etichetta(fuori) + '.' : '');
+          info.textContent = base; info.classList.remove('viva');
+        }
+      };
+    }
+    cfg.blocchi.forEach(function (gr) {
+      gr.voci.forEach(function (b) { if (b.mappa && window.ITALIA) mappe[b.campo] = creaMappa(b); });
+    });
 
     function valore(d) { return d[st.misura]; }
     function etichetta(v) { return st.misura === 'eur' ? euro(v) : fmt(v) + ' ' + cfg.unita; }
@@ -236,6 +359,15 @@
           },
           options: Object.assign({}, baseOpt, {
             indexAxis: 'y',
+            // Clic su una barra = filtro su quella voce (solo se la voce ha un filtro; «Altre N voci» non è cliccabile).
+            onClick: function (ev, els) {
+              var d = els.length ? graf[els[0].index] : null;
+              if (d && !d.altre && st.sel[b.campo]) setTimeout(function () { alterna(b.campo, d.chiave); }, 0);
+            },
+            onHover: function (ev, els) {
+              var d = els.length ? graf[els[0].index] : null;
+              if (ev.native && ev.native.target) ev.native.target.style.cursor = d && !d.altre && st.sel[b.campo] ? 'pointer' : '';
+            },
             plugins: { legend: { display: false }, tooltip: { callbacks: { label: function (c) { return etichetta(c.parsed.x); } } } },
             scales: { x: { beginAtZero: true, ticks: { precision: 0, callback: tick } }, y: { grid: { display: false } } }
           })
@@ -256,7 +388,7 @@
       return dati;
     }
 
-    function perGiorno(righe) {
+    function perGiorno(righe, senzaGrafico) {
       var m = new Map(), senza = 0;
       righe.forEach(function (r) {
         if (!r.data) { senza++; return; }
@@ -267,15 +399,22 @@
       var date = Array.from(m.keys()).sort();
       var labels = [], valori = [];
       if (date.length) {
-        for (var d = date[0]; d <= date[date.length - 1]; d = addGiorni(d, 1)) {
-          labels.push(d); valori.push(m.has(d) ? valore(m.get(d)) : 0);
+        var sec = new Map();
+        m.forEach(function (v, giorno) {
+          var k = secchio(giorno), t = sec.get(k);
+          if (!t) { t = { n: 0, eur: 0 }; sec.set(k, t); }
+          t.n += v.n; t.eur += v.eur;
+        });
+        for (var d = secchio(date[0]), ult = secchio(date[date.length - 1]); d <= ult; d = dopoSecchio(d)) {
+          labels.push(d); valori.push(sec.has(d) ? valore(sec.get(d)) : 0);
         }
       }
-      disegna('giorno', q('[data-r="graf-giorno"]'), {
+      if (!senzaGrafico) q('[data-r="tit-and"]').textContent = cfg.titoloGiorno.replace('{g}', st.gran);
+      if (!senzaGrafico) disegna('giorno', q('[data-r="graf-giorno"]'), {
         type: 'bar',
-        data: { labels: labels.map(formatData), datasets: [{ data: valori, backgroundColor: sfum(COLORE, false), borderRadius: 2, barPercentage: 1, categoryPercentage: 0.9 }] },
+        data: { labels: labels.map(nomeSecchio), datasets: [{ data: valori, backgroundColor: sfum(COLORE, false), borderRadius: st.gran === 'giorno' ? 2 : 5, barPercentage: 1, categoryPercentage: st.gran === 'giorno' ? 0.9 : 0.78 }] },
         options: Object.assign({}, baseOpt, {
-          plugins: { legend: { display: false }, tooltip: { callbacks: { label: function (c) { return etichetta(c.parsed.y); } } } },
+          plugins: { legend: { display: false }, tooltip: { callbacks: { title: function (c) { return titoloSecchio(labels[c[0].dataIndex]); }, label: function (c) { return etichetta(c.parsed.y); } } } },
           scales: {
             x: { ticks: { maxTicksLimit: 12, maxRotation: 0 }, grid: { display: false } },
             y: { beginAtZero: true, ticks: { precision: 0, callback: tick } }
@@ -302,13 +441,16 @@
       q('[data-r="periodo-txt"]').textContent = g.dal ? 'dal ' + formatData(g.dal) + ' al ' + formatData(g.al) : 'nessun dato con questi filtri';
       var agg = {};
       cfg.blocchi.forEach(function (gruppo) {
-        gruppo.voci.forEach(function (b) { agg[b.campo] = blocco(b, righe, totM); });
+        gruppo.voci.forEach(function (b) {
+          agg[b.campo] = blocco(b, righe, totM);
+          if (mappe[b.campo]) mappe[b.campo].aggiorna(agg[b.campo], totM);
+        });
       });
       var ctx = {
         righe: righe, tot: tot, totEur: totEur, totM: totM, agg: agg, g: g, unita: cfg.unita,
         leader: function (nome, campo) {
           var v = leader(agg[campo]);
-          return [nome, v ? v.chiave : '–', v ? 'con ' + perc(valore(v), totM) + ' (' + descrivi(v) + ')' : ''];
+          return [nome, v ? v.chiave : '–', v ? 'con ' + perc(valore(v), totM) + ' (' + descrivi(v) + ')' : '', v && totM ? valore(v) * 100 / totM : null, 'pp'];
         },
         picco: function () {
           return ['Giorno migliore', g.picco ? etichetta(valore(g.picco)) : '–', g.picco ? 'il ' + formatData(g.picco.d) : ''];
@@ -316,17 +458,59 @@
       };
       var dl = q('[data-r="kpi"]');
       dl.textContent = '';
-      cfg.kpi(ctx).forEach(function (k) {
+      // Confronto con il periodo precedente (con un periodo scelto); senza periodo: ultimi 30 giorni contro i 30 prima.
+      var pd = q('[data-r="delta"]'), pp = periodoPrecedente(inDa.value, inA.value, st.preset), kp = null;
+      if (pp) {
+        var prec = contestoPrec(filtra(pp.da, pp.a), ctx);
+        kp = cfg.kpi(prec);
+        var vt = variazione(totM, prec.totM, 'rel');
+        var era = 'dal ' + formatData(pp.da) + ' al ' + formatData(pp.a) + ': ' + etichetta(prec.totM);
+        pd.className = 'delta ' + (vt ? vt.classe : 'pari');
+        pd.textContent = vt ? vt.testo + ' ' + pp.nome + ' (' + era + ')' : 'Periodo precedente senza dati (' + era + ')';
+      } else if (!inDa.value && !inA.value) {
+        var oggi = isoLocale(new Date());
+        var m1 = misuraDi(filtra(addGiorni(oggi, -29), oggi)), m0 = misuraDi(filtra(addGiorni(oggi, -59), addGiorni(oggi, -30)));
+        var v30 = variazione(m1, m0, 'rel');
+        pd.className = 'delta ' + (v30 ? v30.classe : 'pari');
+        pd.textContent = 'Ultimi 30 giorni: ' + etichetta(m1) + (v30 ? ' · ' + v30.testo + ' sui 30 precedenti (' + etichetta(m0) + ')' : '');
+      } else { pd.className = 'delta pari'; pd.textContent = ''; }
+      var code = [];
+      cfg.kpi(ctx).forEach(function (k, i) {
         var div = document.createElement('div');
+        var conf = kp && k[3] != null ? variazione(k[3], kp[i][3], k[4]) : null;
+        if (conf) code.push([div, conf, ' · prima ' + kp[i][1]]);
         var dt = document.createElement('dt'); dt.textContent = k[0]; div.appendChild(dt);
         var dd = document.createElement('dd'); dd.textContent = k[1]; div.appendChild(dd);
         if (k[2]) { var s = document.createElement('dd'); s.className = 'sotto'; s.textContent = k[2]; div.appendChild(s); }
         dl.appendChild(div);
       });
+      code.forEach(function (x) { aggiungiDelta(x[0], x[1], x[2]); });
     }
 
-    function filtra() {
-      var da = inDa.value, a = inA.value;
+    function misuraDi(righe) {
+      return st.misura === 'eur' ? righe.reduce(function (s, r) { return s + (r.importo || 0); }, 0) : righe.length;
+    }
+    // Stessi KPI calcolati sul periodo precedente. Per i «leader» si guarda la quota che aveva allora la voce oggi in testa.
+    function contestoPrec(righe, rif) {
+      var totEur = righe.reduce(function (s, r) { return s + (r.importo || 0); }, 0);
+      var totM = st.misura === 'eur' ? totEur : righe.length, agg = {};
+      cfg.blocchi.forEach(function (gr) {
+        gr.voci.forEach(function (b) { agg[b.campo] = aggrega(righe, b.campo, st.misura); });
+      });
+      return {
+        righe: righe, tot: righe.length, totEur: totEur, totM: totM, agg: agg, g: perGiorno(righe, true), unita: cfg.unita,
+        leader: function (nome, campo) {
+          var cap = leader(rif.agg[campo]);
+          var stessa = cap ? agg[campo].filter(function (d) { return d.chiave === cap.chiave; })[0] : null;
+          var quota = cap && totM ? (stessa ? valore(stessa) : 0) * 100 / totM : null;
+          return [nome, quota == null ? '–' : fmt(quota, 1) + '%', '', quota, 'pp'];
+        },
+        picco: function () { return ['Giorno migliore', '–', '']; }
+      };
+    }
+
+    function filtra(da, a) {
+      if (da === undefined) { da = inDa.value; a = inA.value; }
       return righeTutte.filter(function (r) {
         if (da || a) {
           if (!r.data) return false;
@@ -457,24 +641,24 @@
   var BLOCCHI_BASE = [
     { campo: 'categoria', titolo: 'Prodotto' },
     { campo: 'gruppo', titolo: 'Ufficio' },
-    { campo: 'regione', titolo: 'Regione' }
+    { campo: 'regione', titolo: 'Regione', mappa: true }
   ];
 
   var CFG = {
     lead: {
       id: 'lead', titolo: 'Lead generate', unita: 'lead', colN: 'Lead', tutte: 'Tutte le lead',
-      titoloGiorno: 'Lead per giorno', importo: false,
+      titoloGiorno: 'Lead per {g}', importo: false,
       filtri: FILTRI_BASE,
       blocchi: [{ voci: BLOCCHI_BASE }],
       kpi: function (c) {
         var fv = c.agg.categoria.filter(function (d) { return d.chiave === 'FV'; })[0];
         var nFv = fv ? fv.n : 0;
         return [
-          ['Lead fotovoltaico', perc(nFv, c.tot), c.tot ? fmt(nFv) + ' lead' : ''],
+          ['Lead fotovoltaico', perc(nFv, c.tot), c.tot ? fmt(nFv) + ' lead' : '', c.tot ? nFv * 100 / c.tot : null, 'pp'],
           c.leader('Prodotto principale', 'categoria'),
           c.leader('Ufficio leader', 'gruppo'),
           c.leader('Regione leader', 'regione'),
-          ['Media per giorno', c.g.giorni ? fmt((c.tot - c.g.senza) / c.g.giorni, 1) : '–', c.g.giorni ? 'su ' + fmt(c.g.giorni) + ' giorni con lead' : ''],
+          ['Media per giorno', c.g.giorni ? fmt((c.tot - c.g.senza) / c.g.giorni, 1) : '–', c.g.giorni ? 'su ' + fmt(c.g.giorni) + ' giorni con lead' : '', c.g.giorni ? (c.tot - c.g.senza) / c.g.giorni : null, 'rel'],
           c.picco()
         ];
       },
@@ -482,7 +666,7 @@
     },
     firmati: {
       id: 'firmati', titolo: 'Contratti firmati', unita: 'contratti firmati', colN: 'Contratti', tutte: 'Tutti i contratti firmati',
-      titoloGiorno: 'Contratti firmati per giorno (data firma)', importo: true,
+      titoloGiorno: 'Contratti firmati per {g} (data firma)', importo: true,
       filtri: FILTRI_BASE.concat([{ campo: 'consulente', nome: 'Consulente' }]),
       blocchi: [
         { voci: BLOCCHI_BASE },
@@ -501,14 +685,14 @@
         var med = mediana(gg);
         var media = gg.length ? gg.reduce(function (s, x) { return s + x; }, 0) / gg.length : null;
         return [
-          ['Importo totale', euro(c.totEur), 'IVA inclusa'],
-          ['Valore medio contratto', conImporto ? euro(c.totEur / conImporto) : '–', conImporto ? 'IVA inclusa, su ' + fmt(conImporto) + ' contratti' : ''],
+          ['Importo totale', euro(c.totEur), 'IVA inclusa', c.tot ? c.totEur : null, 'rel'],
+          ['Valore medio contratto', conImporto ? euro(c.totEur / conImporto) : '–', conImporto ? 'IVA inclusa, su ' + fmt(conImporto) + ' contratti' : '', conImporto ? c.totEur / conImporto : null, 'rel'],
           c.leader('Prodotto principale', 'categoria'),
           c.leader('Ufficio leader', 'gruppo'),
           c.leader('Regione leader', 'regione'),
           c.leader('Consulente leader', 'consulente'),
           c.leader('Primo segnalatore', 'segnalatore'),
-          ['Da lead a firma', med != null ? fmt(med, med % 1 ? 1 : 0) + ' giorni' : '–', med != null ? 'mediana · media ' + fmt(media, 1) + ' giorni' : ''],
+          ['Da lead a firma', med != null ? fmt(med, med % 1 ? 1 : 0) + ' giorni' : '–', med != null ? 'mediana · media ' + fmt(media, 1) + ' giorni' : '', med, 'relinv'],
           c.picco()
         ];
       },
@@ -610,6 +794,15 @@
     el.innerHTML = h;
     var conta = contatore(q('.totale'));
 
+    // Clic su un mese del grafico = stesso effetto del pulsante del filtro Periodo.
+    function alterna(campo, chiave) {
+      var set = sel[campo];
+      if (set.has(chiave)) set.delete(chiave); else set.add(chiave);
+      Array.prototype.forEach.call(el.querySelectorAll('[data-f="' + campo + '"] .chip[data-valore]'), function (b) {
+        b.setAttribute('aria-pressed', String(set.has(b.dataset.valore)));
+      });
+      applica();
+    }
     function corpo(nome) { var tb = q('[data-t="' + nome + '"] tbody'); tb.textContent = ''; return tb; }
     function riepilogo(righe) {
       var def = righe.filter(function (r) { return !r.daDefinire; });
@@ -727,16 +920,24 @@
           datasets: [serie('Uscite', 'uscite', COLORE_USCITE), serie('Margine', 'margine', COLORE), serie('Incassato, uscite da definire', 'gettAtt', COLORE_ND)]
         },
         options: Object.assign({}, baseOpt, {
+          onClick: function (ev, els) {
+            if (!els.length) return;
+            var k = mesi[els[0].index].chiave;
+            setTimeout(function () { alterna('mese', k); }, 0);
+          },
+          onHover: function (ev, els) { if (ev.native && ev.native.target) ev.native.target.style.cursor = els.length ? 'pointer' : ''; },
           plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ': ' + euro(c.parsed.y); } } } },
           scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { callback: function (v) { return fmt(v) + ' €'; } } } }
         })
       });
     }
 
-    function filtra() {
+    // mese (facoltativo): sostituisce il filtro Periodo con quel solo mese, per il confronto con il mese precedente.
+    function filtra(mese) {
       return righeTutte.filter(function (r) {
         for (var i = 0; i < FILTRI.length; i++) {
           var set = sel[FILTRI[i].campo];
+          if (mese && FILTRI[i].campo === 'mese') { if (r.mese !== mese) return false; continue; }
           if (set.size && !set.has(r[FILTRI[i].campo])) return false;
         }
         return true;
@@ -756,24 +957,31 @@
       var daPag = righe.filter(function (r) { return !r.daDefinire && r.segMese === 'DA PAGARE'; });
       var suDef = t.nDef ? 'su ' + ordini(t.nDef) + ' con uscite definite' : '';
       var kpi = [
-        ['Venduto', euro(t.venduto), 'IVA inclusa'],
-        ['Incassato da S.E. srl', euro(t.gettone), 'gettone IVA esclusa · ' + perc(t.gettone, t.venduto) + ' del venduto'],
-        ['Uscite totali', t.nDef ? euro(t.uscite) : 'da definire', t.nDef ? perc(t.uscite, t.gettDef) + ' del gettone, ' + suDef : ''],
+        ['Venduto', euro(t.venduto), 'IVA inclusa', 'venduto', 'rel'],
+        ['Incassato da S.E. srl', euro(t.gettone), 'gettone IVA esclusa · ' + perc(t.gettone, t.venduto) + ' del venduto', 'gettone', 'rel'],
+        ['Uscite totali', t.nDef ? euro(t.uscite) : 'da definire', t.nDef ? perc(t.uscite, t.gettDef) + ' del gettone, ' + suDef : '', 'uscite', 'relinv'],
         ['Uscite segnalatori', t.nDef ? euro(t.seg) : '–', t.nDef ? perc(t.seg, t.uscite) + ' delle uscite' : ''],
         ['Uscite venditori', t.nDef ? euro(t.ven) : '–', t.nDef ? perc(t.ven, t.uscite) + ' delle uscite' : ''],
-        ['Margine S.E. srl', t.nDef ? euro(t.margine) : 'da definire', t.nDef ? perc(t.margine, t.gettDef) + ' del gettone, ' + suDef : ''],
+        ['Margine S.E. srl', t.nDef ? euro(t.margine) : 'da definire', t.nDef ? perc(t.margine, t.gettDef) + ' del gettone, ' + suDef : '', 'margine', 'rel'],
         ['Incassato, da pagare alle persone', euro(t.gettAtt), t.nAtt ? ordini(t.nAtt) + ': uscite e margine da definire' : 'nessun ordine in attesa'],
         ['Segnalatori da pagare', euro(som(daPag, 'segCalcolato')), daPag.length ? ordini(daPag.length) + ' segnati «DA PAGARE»' : 'nessuno']
       ];
       var dl = q('[data-r="kpi"]');
       dl.textContent = '';
+      // Confronto con il mese precedente: solo quando nel filtro Periodo è scelto un solo mese.
+      var soli = Array.from(sel.mese), mp = soli.length === 1 && /^\d{4}-\d{2}$/.test(soli[0]) ? spostaMese(soli[0] + '-01', -1).slice(0, 7) : null;
+      var tp = mp ? riepilogo(filtra(mp)) : null, code = [];
       kpi.forEach(function (k) {
         var div = document.createElement('div');
+        var definito = k[3] === 'venduto' || k[3] === 'gettone' || (tp && t.nDef && tp.nDef);
+        var conf = tp && tp.n && k[3] && definito ? variazione(t[k[3]], tp[k[3]], k[4]) : null;
+        if (conf) code.push([div, conf, ' su ' + meseTxt(mp) + ' (' + euro(tp[k[3]]) + ')']);
         var dt = document.createElement('dt'); dt.textContent = k[0]; div.appendChild(dt);
         var dd = document.createElement('dd'); dd.textContent = k[1]; div.appendChild(dd);
         if (k[2]) { var s = document.createElement('dd'); s.className = 'sotto'; s.textContent = k[2]; div.appendChild(s); }
         dl.appendChild(div);
       });
+      code.forEach(function (x) { aggiungiDelta(x[0], x[1], x[2]); });
       grafico(sintesi('mese', righe, 'mese', meseTxt, true));
       persone(righe); compensi(righe);
       sintesi('categoria', righe, 'categoria'); sintesi('area', righe, 'area');
