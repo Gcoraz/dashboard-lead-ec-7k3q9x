@@ -301,3 +301,27 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 .aggiornamento { display: grid; gap: 0; text-align: right; font-size: .68rem; line-height: 1.35; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
 .aggiornamento b { font-weight: 600; color: var(--accento); }
 @media (max-width: 900px) { .aggiornamento { font-size: .66rem; } }
+
+/* Confronto con il periodo precedente: freccia e variazione sotto il totale e sotto i KPI */
+.delta { margin: .4rem 0 0; font-size: .82rem; font-weight: 600; font-variant-numeric: tabular-nums; min-height: 1.3em; }
+.delta.su, .kpi dd.delta.su { color: var(--accento); }
+.delta.giu, .kpi dd.delta.giu { color: #fb923c; }
+.delta.pari, .kpi dd.delta.pari { color: var(--tenue); }
+.kpi dd.delta { font-size: .74rem; font-weight: 600; margin-top: .25rem; min-height: 0; }
+
+/* Andamento: titolo e pulsanti giorno / settimana / mese sulla stessa riga */
+.blocco-testa { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.blocco-testa h2 { margin: 0; }
+.blocco-testa .chips { flex: 0 0 auto; }
+
+/* Cartina dell'Italia: regioni colorate in base al valore, cliccabili come filtro */
+.mappa svg { display: block; width: 100%; max-height: 25rem; margin: 0 auto; overflow: visible; filter: drop-shadow(0 7px 5px rgba(0, 0, 0, .75)) drop-shadow(0 0 18px rgba(184, 245, 60, .12)); }
+.mappa path { fill: #232328; stroke: rgba(0, 0, 0, .8); stroke-width: .9; stroke-linejoin: round; cursor: pointer; outline: none; transition: fill .35s; }
+.mappa path.vuota { cursor: default; }
+.mappa path:hover, .mappa path:focus-visible { stroke: #ffffff; stroke-width: 1.8; }
+.mappa path.attiva { stroke: #ffffff; stroke-width: 2.2; }
+.mappa-info { margin: .5rem 0 .3rem; min-height: 2.6em; font-size: .8rem; color: var(--tenue); text-align: center; }
+.mappa-info.viva { color: var(--testo); font-weight: 600; }
+.mappa-scala { display: flex; align-items: center; justify-content: center; gap: .5rem; margin: 0 0 .9rem; font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--tenue); }
+.mappa-scala i { width: 7rem; height: .45rem; border-radius: 999px; background: linear-gradient(90deg, #394426, var(--accento)); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .6); }
+@media (prefers-reduced-motion: reduce) { .mappa path { transition: none; } }
