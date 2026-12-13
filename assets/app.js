@@ -819,11 +819,36 @@
     if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
   }
 
-  function mostraAggiornamento() {
-    var t = $('ultimo-aggiornamento'), s = AGGIORNAMENTI[paginaAttiva];
-    t.textContent = s ? formatDataOra(s) : 'nessun dato collegato';
-    if (s) t.setAttribute('datetime', s); else t.removeAttribute('datetime');
+  // Letture programmate dei file: dal lunedì al sabato alle 13:00 e alle 18:00 (stessi orari della routine).
+  var ORE_LETTURA = [13, 18];
+  var GIORNI = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
+  function prossimaLettura(ora) {
+    for (var i = 0; i < 8; i++) {
+      var g = new Date(ora.getFullYear(), ora.getMonth(), ora.getDate() + i);
+      if (g.getDay() === 0) continue; // domenica: nessuna lettura
+      for (var j = 0; j < ORE_LETTURA.length; j++) {
+        var t = new Date(g.getFullYear(), g.getMonth(), g.getDate(), ORE_LETTURA[j], 0, 0);
+        if (t > ora) return t;
+      }
+    }
+    return null;
   }
+  function giornoOra(d) { return GIORNI[d.getDay()] + ' ' + due(d.getDate()) + '/' + due(d.getMonth() + 1) + ' alle ' + due(d.getHours()) + ':' + due(d.getMinutes()); }
+  function mancano(ms) {
+    var min = Math.max(1, Math.ceil(ms / 60000)), g = Math.floor(min / 1440), h = Math.floor(min % 1440 / 60), m = min % 60;
+    if (g) return g + ' g' + (h ? ' ' + h + ' h' : '');
+    if (h) return h + ' h' + (m ? ' ' + m + ' min' : '');
+    return m + ' min';
+  }
+  function mostraAggiornamento() {
+    var el = $('aggiornamento'), s = AGGIORNAMENTI[paginaAttiva], d = s ? new Date(s) : null;
+    if (!el) return;
+    if (!d || isNaN(d)) { el.textContent = 'Nessun dato collegato'; return; }
+    var ora = new Date(), p = prossimaLettura(ora);
+    el.innerHTML = '<span>Ultima lettura <time datetime="' + s + '">' + giornoOra(d) + '</time></span>' +
+      (p ? '<span>Prossima ' + giornoOra(p) + ' <b>(tra ' + mancano(p - ora) + ')</b></span>' : '');
+  }
+  setInterval(mostraAggiornamento, 60000);
 
   function mostraPagina(id) {
     if (id === 'incassi') id = 'pagamenti'; // vecchio indirizzo della scheda INCASSI, ora unita a «Incassi e pagamenti»
