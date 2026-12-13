@@ -293,3 +293,11 @@ tbody tr:hover { background: rgba(184, 245, 60, .06); }
   .blocco, .kpi > div { transition: none; }
   .blocco:hover, .kpi > div:hover { transform: none; }
 }
+
+/* Titolo di pagina: spazio sotto la riga, così le lettere con la gamba (g, p) non vengono tagliate dalla sfumatura */
+h1 { line-height: 1.25; padding-bottom: .12em; }
+
+/* Ultima e prossima lettura dei file: in piccolo, su due righe */
+.aggiornamento { display: grid; gap: 0; text-align: right; font-size: .68rem; line-height: 1.35; letter-spacing: .02em; font-variant-numeric: tabular-nums; }
+.aggiornamento b { font-weight: 600; color: var(--accento); }
+@media (max-width: 900px) { .aggiornamento { font-size: .66rem; } }
