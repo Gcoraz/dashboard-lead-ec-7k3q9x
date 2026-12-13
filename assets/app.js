@@ -160,12 +160,15 @@
       voci.forEach(function (v) { v.el.textContent = v.pre + fmt(0, v.dec) + v.post; });
       requestAnimationFrame(passo);
     }
-    if (!MOTO_RIDOTTO && window.IntersectionObserver) {
+    // Si osserva il numero grande, non l'intero pannello: su telefono il pannello è molto alto e il conteggio
+    // deve partire quando il numero entra nello schermo. Parte anche con «riduci movimento» attivo sul dispositivo
+    // (è un testo che cambia, non un oggetto che si sposta): richiesta esplicita del proprietario.
+    if (window.IntersectionObserver) {
       var oss = new IntersectionObserver(function (e) {
         if (fatto || !e.some(function (x) { return x.isIntersecting; })) return;
         oss.disconnect(); avvia();
-      }, { threshold: 0.25 });
-      oss.observe(sezione);
+      }, { threshold: 0.6 });
+      oss.observe(sezione.querySelector('.numero-grande') || sezione);
     }
     return { ferma: function () { gen++; } };
   }
