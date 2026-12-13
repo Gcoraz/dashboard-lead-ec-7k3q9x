@@ -72,7 +72,66 @@
     Chart.defaults.borderColor = '#26262b';
     Chart.defaults.font.family = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
   }
-  var baseOpt = { responsive: true, maintainAspectRatio: false, animation: false };
+  var MOTO_RIDOTTO = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  var baseOpt = { responsive: true, maintainAspectRatio: false, animation: MOTO_RIDOTTO ? false : { duration: 650, easing: 'easeOutQuart' } };
+
+  // Leggera profondità dei grafici: sfumatura sulle barre e ombra morbida sotto.
+  var SFUM = { '#b8f53c': ['#6c9619', '#d9ff80'], '#52525b': ['#34343b', '#787883'], '#fb923c': ['#ad5510', '#ffbd80'] };
+  function sfum(base, orizz) {
+    return function (c) {
+      var a = c.chart.chartArea, s = SFUM[base];
+      if (!a || !s) return base;
+      var g = orizz ? c.chart.ctx.createLinearGradient(a.left, 0, a.right, 0) : c.chart.ctx.createLinearGradient(0, a.bottom, 0, a.top);
+      g.addColorStop(0, s[0]); g.addColorStop(1, s[1]);
+      return g;
+    };
+  }
+  if (window.Chart) {
+    Chart.register({
+      id: 'profondita',
+      beforeDatasetDraw: function (chart) {
+        var x = chart.ctx; x.save();
+        x.shadowColor = 'rgba(0, 0, 0, .6)'; x.shadowBlur = 7; x.shadowOffsetX = 2; x.shadowOffsetY = 3;
+      },
+      afterDatasetDraw: function (chart) { chart.ctx.restore(); }
+    });
+  }
+
+  // Numeri del totale complessivo: la prima volta che entrano nello schermo partono da zero e scorrono fino al valore.
+  // Una volta per pagina a ogni apertura; al cambio filtro il valore si aggiorna subito (ferma()).
+  var RE_NUM = /\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?/;
+  function contatore(sezione) {
+    var fatto = false, gen = 0;
+    function avvia() {
+      fatto = true;
+      var mio = ++gen, voci = [];
+      Array.prototype.forEach.call(sezione.querySelectorAll('.numero-grande, .importo-totale, .kpi dd:not(.sotto)'), function (el) {
+        var t = el.textContent, m = RE_NUM.exec(t);
+        if (!m) return;
+        var val = parseFloat(m[0].replace(/\./g, '').replace(',', '.'));
+        if (!val) return;
+        voci.push({ el: el, pre: t.slice(0, m.index), post: t.slice(m.index + m[0].length), val: val, dec: m[0].indexOf(',') >= 0 ? m[0].split(',')[1].length : 0, fin: t });
+      });
+      var t0 = null, durata = 1500;
+      function passo(ora) {
+        if (mio !== gen) return;
+        if (t0 == null) t0 = ora;
+        var p = Math.min(1, (ora - t0) / durata), e = 1 - Math.pow(1 - p, 3);
+        voci.forEach(function (v) { v.el.textContent = p >= 1 ? v.fin : v.pre + fmt(v.val * e, v.dec) + v.post; });
+        if (p < 1) requestAnimationFrame(passo);
+      }
+      voci.forEach(function (v) { v.el.textContent = v.pre + fmt(0, v.dec) + v.post; });
+      requestAnimationFrame(passo);
+    }
+    if (!MOTO_RIDOTTO && window.IntersectionObserver) {
+      var oss = new IntersectionObserver(function (e) {
+        if (fatto || !e.some(function (x) { return x.isIntersecting; })) return;
+        oss.disconnect(); avvia();
+      }, { threshold: 0.25 });
+      oss.observe(sezione);
+    }
+    return { ferma: function () { gen++; } };
+  }
 
   function chip(testo, n) {
     var b = document.createElement('button');
@@ -132,6 +191,7 @@
     el.innerHTML = h;
 
     var inDa = $(cfg.id + '-da'), inA = $(cfg.id + '-a');
+    var conta = contatore(q('.totale'));
 
     function valore(d) { return d[st.misura]; }
     function etichetta(v) { return st.misura === 'eur' ? euro(v) : fmt(v) + ' ' + cfg.unita; }
@@ -166,8 +226,12 @@
             labels: graf.map(function (d) { return d.chiave; }),
             datasets: [{
               data: graf.map(valore),
-              backgroundColor: graf.map(function (d) { return (d.chiave === NON_IND || d.altre) ? COLORE_ND : COLORE; }),
-              borderRadius: 4
+              backgroundColor: function (c) {
+                var d = graf[c.dataIndex];
+                return sfum(d && (d.chiave === NON_IND || d.altre) ? COLORE_ND : COLORE, true)(c);
+              },
+              borderColor: 'rgba(255, 255, 255, .2)', borderWidth: 1,
+              borderRadius: 6
             }]
           },
           options: Object.assign({}, baseOpt, {
@@ -209,7 +273,7 @@
       }
       disegna('giorno', q('[data-r="graf-giorno"]'), {
         type: 'bar',
-        data: { labels: labels.map(formatData), datasets: [{ data: valori, backgroundColor: COLORE, barPercentage: 1, categoryPercentage: 0.9 }] },
+        data: { labels: labels.map(formatData), datasets: [{ data: valori, backgroundColor: sfum(COLORE, false), borderRadius: 2, barPercentage: 1, categoryPercentage: 0.9 }] },
         options: Object.assign({}, baseOpt, {
           plugins: { legend: { display: false }, tooltip: { callbacks: { label: function (c) { return etichetta(c.parsed.y); } } } },
           scales: {
@@ -224,6 +288,7 @@
     }
 
     function render(righe) {
+      conta.ferma();
       var tot = righe.length;
       var totEur = righe.reduce(function (s, r) { return s + (r.importo || 0); }, 0);
       var totM = st.misura === 'eur' ? totEur : tot;
@@ -455,8 +520,7 @@
   var PAGINE_VUOTE = {
     firmati: { titolo: 'Contratti firmati', unita: 'contratti firmati' },
     consolidati: { titolo: 'Contratti consolidati', unita: 'contratti consolidati' },
-    incassi: { titolo: 'Incassi', unita: 'incassi' },
-    pagamenti: { titolo: 'Pagamenti', unita: 'pagamenti' }
+    pagamenti: { titolo: 'Incassi e pagamenti', unita: 'incassi e pagamenti' }
   };
 
   function paginaVuota(id, p) {
@@ -516,7 +580,7 @@
     }
     var COL_SINTESI = [['Ordini', 'num'], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'], ['Uscite', 'num eur'], ['Margine', 'num eur'], ['Incassato da definire', 'num eur']];
 
-    var h = '<h1>Pagamenti</h1><search class="filtri" aria-label="Filtri">';
+    var h = '<h1>Incassi e pagamenti</h1><search class="filtri" aria-label="Filtri">';
     FILTRI.forEach(function (f) {
       h += '<div class="filtro-riga"><span class="filtro-nome">' + f.nome + '</span><div class="chips" data-f="' + f.campo + '" role="group" aria-label="' + f.nome + '"></div></div>';
     });
@@ -544,6 +608,7 @@
       'Gli ordini «incassati, da pagare alle persone» non hanno ancora compensi nel file: il loro gettone è contato nell\'incassato, ma uscite e margine restano fuori dai totali finché il file non li riporta. ' +
       'In pagina non ci sono nomi di clienti né codici ordine.</p>';
     el.innerHTML = h;
+    var conta = contatore(q('.totale'));
 
     function corpo(nome) { var tb = q('[data-t="' + nome + '"] tbody'); tb.textContent = ''; return tb; }
     function riepilogo(righe) {
@@ -654,7 +719,7 @@
 
     function grafico(mesi) {
       if (charts.mese) charts.mese.destroy();
-      function serie(nome, campo, colore) { return { label: nome, data: mesi.map(function (t) { return Math.round(t[campo] * 100) / 100; }), backgroundColor: colore, borderRadius: 3 }; }
+      function serie(nome, campo, colore) { return { label: nome, data: mesi.map(function (t) { return Math.round(t[campo] * 100) / 100; }), backgroundColor: sfum(colore, false), borderColor: 'rgba(255, 255, 255, .18)', borderWidth: 1, borderRadius: 5 }; }
       charts.mese = new Chart(q('[data-r="graf-mese"]'), {
         type: 'bar',
         data: {
@@ -679,6 +744,7 @@
     }
 
     function applica() {
+      conta.ferma();
       var righe = filtra(), t = riepilogo(righe);
       q('[data-r="totale"]').textContent = fmt(t.n);
       q('[data-r="importo"]').textContent = 'ordini · venduto ' + euro(t.venduto) + ' IVA inclusa';
@@ -748,7 +814,7 @@
     AGGIORNAMENTI.pagamenti = dati.ultimoAggiornamento;
     PAGINE.pagamenti = creaPagamenti(dati.righe);
     if (dati.righe.length !== dati.totaleRighe) {
-      errore('Attenzione (Pagamenti): le righe lette (' + fmt(dati.righe.length) + ') non coincidono con il totale dichiarato (' + fmt(dati.totaleRighe) + ').');
+      errore('Attenzione (Incassi e pagamenti): le righe lette (' + fmt(dati.righe.length) + ') non coincidono con il totale dichiarato (' + fmt(dati.totaleRighe) + ').');
     }
     if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
   }
@@ -760,6 +826,7 @@
   }
 
   function mostraPagina(id) {
+    if (id === 'incassi') id = 'pagamenti'; // vecchio indirizzo della scheda INCASSI, ora unita a «Incassi e pagamenti»
     if (!$('pag-' + id)) id = 'lead';
     paginaAttiva = id;
     Array.prototype.forEach.call(document.querySelectorAll('.pagina'), function (el) { el.hidden = el.id !== 'pag-' + id; });
