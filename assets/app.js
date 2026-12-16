@@ -170,7 +170,18 @@
       }, { threshold: 0.6 });
       oss.observe(sezione.querySelector('.numero-grande') || sezione);
     }
-    return { ferma: function () { gen++; } };
+    // ferma() si chiama all'inizio di ogni aggiornamento (cambio filtro, periodo, misura...): interrompe il conteggio
+    // in corso e, se il numero e' gia' stato mostrato la prima volta, lo rifa' partire da zero appena i testi nuovi
+    // sono stati scritti (nel frame successivo).
+    var inAttesa = false;
+    return {
+      ferma: function () {
+        gen++;
+        if (!fatto || inAttesa) return;
+        inAttesa = true;
+        requestAnimationFrame(function () { inAttesa = false; avvia(); });
+      }
+    };
   }
 
   function chip(testo, n) {
