@@ -802,8 +802,8 @@
       tabella('dettaglio', [['Riga', 'num'], ['Mese fattura', ''], ['Data firma', ''], ['Prodotto', ''], ['Area', ''], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'],
         ['Segnalatore', ''], ['Contratto', ''], ['Compenso segn.', 'num eur'], ['Modalità', ''], ['Venditore', ''], ['Compenso vend.', 'num eur'], ['Uscite', 'num eur'], ['Margine', 'num eur']]) + '</section>' +
       '<p class="piede">Dati letti dal foglio «Riepilogo Totale» (sola lettura). Venduto = totale ordine IVA inclusa. Incassato da S.E. srl = gettone di vendita, imponibile IVA esclusa. ' +
-      'Uscite = compensi a segnalatori e venditori, comprese le voci a zero. Margine = gettone imponibile meno uscite. ' +
-      'Gli ordini «incassati, da pagare alle persone» non hanno ancora compensi nel file: il loro gettone è contato nell\'incassato, ma uscite e margine restano fuori dai totali finché il file non li riporta. ' +
+      'Uscite = compenso segnalatore (colonna Z) più compenso venditore (colonna AH) del file; le celle vuote o in errore (#N/D) sono ignorate. Margine = gettone imponibile meno uscite. ' +
+      'Gli ordini «incassati, da pagare alle persone» hanno il margine ancora in errore nel file: le loro uscite già scritte sono contate, il margine resta fuori dai totali finché il file non lo calcola. ' +
       'In pagina non ci sono nomi di clienti né codici ordine.</p>';
     el.innerHTML = h;
     var conta = contatore(q('.totale'));
@@ -824,7 +824,8 @@
       return {
         n: righe.length, nDef: def.length, nAtt: att.length,
         venduto: som(righe, 'venduto'), gettone: som(righe, 'gettone'), gettDef: som(def, 'gettone'), gettAtt: som(att, 'gettone'),
-        seg: som(def, 'segCompenso'), ven: som(def, 'venCompenso'), uscite: som(def, 'uscita'), margine: som(def, 'margine')
+        seg: som(righe, 'segCompenso'), ven: som(righe, 'venCompenso'), uscite: som(righe, 'uscita'), margine: som(def, 'margine'),
+        restoAtt: som(att, 'gettone') - som(att, 'uscita')
       };
     }
     function gruppi(righe, campo) {
@@ -836,7 +837,7 @@
       var tr = tb.insertRow(); if (classe) tr.className = classe;
       cella(tr, etichetta);
       cella(tr, fmt(t.n), 'num'); cella(tr, euro(t.venduto), 'num eur'); cella(tr, euro(t.gettone), 'num eur');
-      cella(tr, t.nDef ? euro(t.uscite) : 'da definire', 'num eur'); cella(tr, t.nDef ? euro(t.margine) : 'da definire', 'num eur');
+      cella(tr, euro(t.uscite), 'num eur'); cella(tr, t.nDef ? euro(t.margine) : 'da definire', 'num eur');
       cella(tr, t.nAtt ? euro(t.gettAtt) : '–', 'num eur');
     }
     function sintesi(nome, righe, campo, etichetta, perChiave) {
@@ -859,7 +860,7 @@
       righe.forEach(function (r) {
         var s = voce(r.segnalatore, 'Segnalatore'), v = voce(r.venditore, 'Venditore');
         s.ordini++; v.ordini++;
-        if (r.daDefinire) { s.attesa++; v.attesa++; return; }
+        if (r.daDefinire) { if (r.segCompenso == null) s.attesa++; if (r.venCompenso == null) v.attesa++; }
         if (r.segTipo) s.tipi.add(r.segTipo);
         if (r.venTipo) v.tipi.add(r.venTipo);
         s.pagato += r.segCompenso || 0; v.pagato += r.venCompenso || 0;
@@ -889,8 +890,9 @@
       var modi = new Map(), tipi = new Map(), totN = 0, totEur = 0;
       function somma(m, k, eur) { var v = m.get(k); if (!v) { v = { chiave: k, n: 0, eur: 0 }; m.set(k, v); } v.n++; v.eur += eur; }
       righe.forEach(function (r) {
-        if (r.daDefinire) return;
-        [['Segnalatore', r.segTipo, r.segCompenso || 0, r.segModalita], ['Venditore', r.venTipo, r.venCompenso || 0, r.venModalita]].forEach(function (c) {
+        [['Segnalatore', r.segTipo, r.segCompenso, r.segModalita], ['Venditore', r.venTipo, r.venCompenso, r.venModalita]].forEach(function (c) {
+          if (r.daDefinire && c[2] == null) return;
+          c[2] = c[2] || 0;
           totN++; totEur += c[2];
           somma(modi, c[2] > 0 ? (c[3] || NON_IND) : 'Nessun compenso (zero)', c[2]);
           somma(tipi, c[0] + ' · ' + (c[1] || NON_IND), c[2]);
@@ -912,14 +914,15 @@
         cella(tr, fmt(r.riga), 'num'); cella(tr, meseTxt(r.mese)); cella(tr, r.dataFirma ? formatData(r.dataFirma) : '–');
         cella(tr, r.categoria); cella(tr, r.area);
         cella(tr, euro(r.venduto || 0), 'num eur'); cella(tr, euro(r.gettone || 0), 'num eur');
-        cella(tr, r.segnalatore); cella(tr, att ? '–' : (r.segTipo || '–'));
-        var seg = att ? 'da definire' : euro(r.segCompenso || 0);
+        cella(tr, r.segnalatore); cella(tr, r.segTipo || '–');
+        var segND = att && r.segCompenso == null, venND = att && r.venCompenso == null;
+        var seg = segND ? 'da definire' : euro(r.segCompenso || 0);
         if (!att && r.segMese === 'DA PAGARE') seg += ' (da pagare ' + euro(r.segCalcolato || 0) + ')';
-        cella(tr, seg, 'num eur' + (!att && r.segCompenso > 0 ? '' : ' zero'));
-        cella(tr, att ? '–' : (r.segCompenso > 0 ? (r.segModalita || '–') : (r.segMese === 'DA PAGARE' ? 'DA PAGARE' : 'NESSUNA')));
+        cella(tr, seg, 'num eur' + (r.segCompenso > 0 ? '' : ' zero'));
+        cella(tr, segND ? '–' : (r.segCompenso > 0 ? (r.segModalita || '–') : (r.segMese === 'DA PAGARE' ? 'DA PAGARE' : 'NESSUNA')));
         cella(tr, r.venditore);
-        cella(tr, att ? 'da definire' : euro(r.venCompenso || 0), 'num eur' + (!att && r.venCompenso > 0 ? '' : ' zero'));
-        cella(tr, att ? 'da definire' : euro(r.uscita || 0), 'num eur' + (att ? ' zero' : ''));
+        cella(tr, venND ? 'da definire' : euro(r.venCompenso || 0), 'num eur' + (r.venCompenso > 0 ? '' : ' zero'));
+        cella(tr, euro(r.uscita || 0), 'num eur');
         cella(tr, att ? 'da definire' : euro(r.margine || 0), 'num eur' + (att ? ' zero' : ''));
       });
     }
@@ -931,7 +934,7 @@
         type: 'bar',
         data: {
           labels: mesi.map(function (t) { return meseTxt(t.chiave); }),
-          datasets: [serie('Uscite', 'uscite', COLORE_USCITE), serie('Margine', 'margine', COLORE), serie('Incassato, uscite da definire', 'gettAtt', COLORE_ND)]
+          datasets: [serie('Uscite', 'uscite', COLORE_USCITE), serie('Margine', 'margine', COLORE), serie('Incassato, margine da definire', 'restoAtt', COLORE_ND)]
         },
         options: Object.assign({}, baseOpt, {
           onClick: function (ev, els) {
@@ -969,15 +972,15 @@
       q('[data-r="selezione"]').textContent = (mesi.length ? 'Inviti a fatturare da ' + meseTxt(mesi[0]) + ' a ' + meseTxt(mesi[mesi.length - 1]) + ' · ' : '') +
         (righe.length === righeTutte.length ? 'tutti gli ordini, nessun filtro attivo' : ordini(righe.length) + ' su ' + fmt(righeTutte.length) + ' (filtri attivi)');
       var daPag = righe.filter(function (r) { return !r.daDefinire && r.segMese === 'DA PAGARE'; });
-      var suDef = t.nDef ? 'su ' + ordini(t.nDef) + ' con uscite definite' : '';
+      var suDef = t.nDef ? 'su ' + ordini(t.nDef) + ' con margine definito' : '';
       var kpi = [
         ['Venduto', euro(t.venduto), 'IVA inclusa', 'venduto', 'rel'],
         ['Incassato da S.E. srl', euro(t.gettone), 'gettone IVA esclusa · ' + perc(t.gettone, t.venduto) + ' del venduto', 'gettone', 'rel'],
-        ['Uscite totali', t.nDef ? euro(t.uscite) : 'da definire', t.nDef ? perc(t.uscite, t.gettDef) + ' del gettone, ' + suDef : '', 'uscite', 'relinv'],
-        ['Uscite segnalatori', t.nDef ? euro(t.seg) : '–', t.nDef ? perc(t.seg, t.uscite) + ' delle uscite' : ''],
-        ['Uscite venditori', t.nDef ? euro(t.ven) : '–', t.nDef ? perc(t.ven, t.uscite) + ' delle uscite' : ''],
+        ['Uscite totali', euro(t.uscite), perc(t.uscite, t.gettone) + ' del gettone · segnalatori + venditori', 'uscite', 'relinv'],
+        ['Uscite segnalatori', euro(t.seg), perc(t.seg, t.uscite) + ' delle uscite'],
+        ['Uscite venditori', euro(t.ven), perc(t.ven, t.uscite) + ' delle uscite'],
         ['Margine S.E. srl', t.nDef ? euro(t.margine) : 'da definire', t.nDef ? perc(t.margine, t.gettDef) + ' del gettone, ' + suDef : '', 'margine', 'rel'],
-        ['Incassato, da pagare alle persone', euro(t.gettAtt), t.nAtt ? ordini(t.nAtt) + ': uscite e margine da definire' : 'nessun ordine in attesa'],
+        ['Incassato, da pagare alle persone', euro(t.gettAtt), t.nAtt ? ordini(t.nAtt) + ': margine da definire' : 'nessun ordine in attesa'],
         ['Segnalatori da pagare', euro(som(daPag, 'segCalcolato')), daPag.length ? ordini(daPag.length) + ' segnati «DA PAGARE»' : 'nessuno']
       ];
       var dl = q('[data-r="kpi"]');
@@ -987,7 +990,7 @@
       var tp = mp ? riepilogo(filtra(mp)) : null, code = [];
       kpi.forEach(function (k) {
         var div = document.createElement('div');
-        var definito = k[3] === 'venduto' || k[3] === 'gettone' || (tp && t.nDef && tp.nDef);
+        var definito = k[3] !== 'margine' || (tp && t.nDef && tp.nDef);
         var conf = tp && tp.n && k[3] && definito ? variazione(t[k[3]], tp[k[3]], k[4]) : null;
         if (conf) code.push([div, conf, ' su ' + meseTxt(mp) + ' (' + euro(tp[k[3]]) + ')']);
         var dt = document.createElement('dt'); dt.textContent = k[0]; div.appendChild(dt);
@@ -1030,7 +1033,7 @@
   function collegaPagamenti(dati) {
     dati.righe.forEach(function (r) {
       r.categoria = categoriaProdotto(r.prodotto);
-      r.stato = r.daDefinire ? 'Incassato, da pagare alle persone' : 'Uscite definite';
+      r.stato = r.daDefinire ? 'Incassato, margine da definire' : 'Margine definito';
       if (!r.mese) r.mese = NON_IND;
     });
     AGGIORNAMENTI.pagamenti = dati.ultimoAggiornamento;
