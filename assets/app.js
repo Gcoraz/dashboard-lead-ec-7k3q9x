@@ -1049,7 +1049,8 @@
   /* ---------- Pagina CONTRATTI CONSOLIDATI: quattro dati macro sui contratti firmati ---------- */
   // Lo stato di ogni contratto è calcolato da estrai_vendite.ps1 (colonna «DA CONSIDERARE CONSOLIDATO» + esito installazione).
   var STATI_CONS = [['ko', 'Certi in KO'], ['pagato', 'Certi in OK e incassati'], ['daIncassare', 'Certi in OK da incassare'], ['lavorazione', 'In lavorazione']];
-  var CONS = { vendite: null, pagamenti: null }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
+  var SCENARI_CONS = [5, 8, 12]; // quota della lavorazione che si stima pagata a S.E. srl
+  var CONS = { vendite: null, pagamenti: null, scenario: 8 }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
   function creaConsolidati(righe, pag) {
     var el = $('pag-consolidati'), tot = righe.length, totEur = som(righe, 'importo');
     var h = '<h1>Contratti consolidati</h1><section class="totale"><div class="totale-num"><h2>Contratti firmati</h2>' +
@@ -1063,7 +1064,7 @@
     // Seconda riga: importi provvigionali per S.E. srl delle quattro famiglie (stima).
     // Gettone = venduto x quota media del gettone sul venduto (tutti gli ordini del file provvigioni).
     // Costi = gettone x quota media delle uscite sul gettone, calcolata sui soli ordini conclusi (margine definito).
-    var notaProv = '';
+    var notaProv = '', previsione = null;
     if (pag && pag.length) {
       var concl = pag.filter(function (r) { return !r.daDefinire; });
       var qGett = som(pag, 'venduto') ? som(pag, 'gettone') / som(pag, 'venduto') : 0;
@@ -1079,7 +1080,31 @@
           '<dd class="voce"><span>Margine</span>' + euro(g - c) + '</dd></div>';
       });
       h += '</dl></section>';
-      notaProv = 'Provvigioni S.E. srl: importi stimati, non letti contratto per contratto. Gettone = ' + perc(qGett, 1) + ' del venduto IVA inclusa ' +
+      // Terza riga: quanto sarà pagato a S.E. srl. Incassati e da incassare contano per intero, i KO non contano,
+      // la lavorazione conta per la quota dello scenario scelto con i tre pulsanti (5%, 8%, 12%).
+      h += '<section class="totale"><div class="totale-num"><h2>Pagato a S.E. srl (previsione)</h2>' +
+        '<p class="numero-grande" data-r="prev-tot"></p><p class="importo-totale" data-r="prev-sotto"></p>' +
+        '<div class="filtro-riga scenario"><span class="filtro-nome">Lavorazione pagata al</span><div class="chips" data-r="prev-scen" role="group" aria-label="Scenario sulla lavorazione">' +
+        SCENARI_CONS.map(function (p) { return '<button type="button" class="chip" data-scenario="' + p + '">' + p + '%</button>'; }).join('') +
+        '</div></div></div><dl class="kpi macro" data-r="prev-kpi"></dl></section>';
+      previsione = function () {
+        var imp = function (st) { return som(righe.filter(function (r) { return r.stato === st; }), 'importo') * qGett; };
+        var q = CONS.scenario / 100, voci = [
+          ['pagato', 'Certi in OK e incassati', imp('pagato')],
+          ['daIncassare', 'Certi in OK da incassare', imp('daIncassare')],
+          ['lavorazione', 'In lavorazione · pagata al ' + CONS.scenario + '%', imp('lavorazione') * q]
+        ];
+        var g = voci.reduce(function (a, v) { return a + v[2]; }, 0);
+        el.querySelector('[data-r="prev-tot"]').textContent = euro(g);
+        el.querySelector('[data-r="prev-sotto"]').textContent = 'gettone IVA esclusa · costi ' + euro(g * qCosti) + ' · margine ' + euro(g * (1 - qCosti)) + ' · KO non contati';
+        el.querySelector('[data-r="prev-kpi"]').innerHTML = voci.map(function (v) {
+          return '<div class="stato-' + v[0] + '"><dt>' + v[1] + '</dt><dd class="voce"><span>Gettone</span>' + euro(v[2]) + '</dd>' +
+            '<dd class="voce"><span>Costi provvigioni</span>' + euro(v[2] * qCosti) + '</dd><dd class="voce"><span>Margine</span>' + euro(v[2] * (1 - qCosti)) + '</dd></div>';
+        }).join('');
+        Array.prototype.forEach.call(el.querySelectorAll('[data-scenario]'), function (b) { b.setAttribute('aria-pressed', String(+b.dataset.scenario === CONS.scenario)); });
+      };
+      notaProv = 'Pagato a S.E. srl (previsione): incassati e da incassare contati per intero, KO esclusi, lavorazione contata per la quota dello scenario scelto (5%, 8% o 12% del suo gettone). ' +
+        'Provvigioni S.E. srl: importi stimati, non letti contratto per contratto. Gettone = ' + perc(qGett, 1) + ' del venduto IVA inclusa ' +
         '(quota media del file provvigioni, ' + fmt(pag.length) + ' ordini). Costi provvigioni = ' + perc(qCosti, 1) + ' del gettone: media delle uscite ' +
         '(segnalatori + venditori) sui ' + fmt(concl.length) + ' ordini conclusi, cioè con margine definito. Margine = gettone meno costi. ' +
         'Gli importi reali degli ordini già incassati sono nella pagina «Incassi e pagamenti». ';
@@ -1091,6 +1116,13 @@
       'In lavorazione = tutti gli altri: NON CONSOLIDATO o cella vuota senza KO. Le quattro voci sommate danno il totale dei contratti firmati. ' + notaProv + '</p>';
     el.innerHTML = h;
     contatore(el.querySelector('.totale'));
+    if (previsione) {
+      previsione();
+      el.querySelector('[data-r="prev-scen"]').addEventListener('click', function (e) {
+        var b = e.target.closest('[data-scenario]');
+        if (b) { CONS.scenario = +b.dataset.scenario; previsione(); }
+      });
+    }
     return { righe: righe, mostrata: function () {} };
   }
   function collegaConsolidati(dati) {
