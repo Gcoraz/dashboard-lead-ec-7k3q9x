@@ -1045,6 +1045,35 @@
     if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
   }
 
+  /* ---------- Pagina CONTRATTI CONSOLIDATI: quattro dati macro sui contratti firmati ---------- */
+  // Lo stato di ogni contratto è calcolato da estrai_vendite.ps1 (colonna «DA CONSIDERARE CONSOLIDATO» + esito installazione).
+  var STATI_CONS = [['ko', 'Certi in KO'], ['pagato', 'Certi in OK e incassati'], ['daIncassare', 'Certi in OK da incassare'], ['lavorazione', 'In lavorazione']];
+  function creaConsolidati(righe) {
+    var el = $('pag-consolidati'), tot = righe.length, totEur = som(righe, 'importo');
+    var h = '<h1>Contratti consolidati</h1><section class="totale"><div class="totale-num"><h2>Contratti firmati</h2>' +
+      '<p class="numero-grande">' + fmt(tot) + '</p><p class="importo-totale">contratti firmati · ' + euro(totEur) + ' IVA inclusa</p></div><dl class="kpi macro">';
+    STATI_CONS.forEach(function (s) {
+      var g = righe.filter(function (r) { return r.stato === s[0]; }), eur = som(g, 'importo');
+      h += '<div class="stato-' + s[0] + '"><dt>' + s[1] + '</dt><dd>' + fmt(g.length) + (g.length === 1 ? ' contratto' : ' contratti') + '</dd><dd>' + euro(eur) + '</dd>' +
+        '<dd class="sotto">' + perc(eur, totEur) + ' del venduto · ' + perc(g.length, tot) + ' dei contratti</dd></div>';
+    });
+    h += '</dl></section><p class="piede">Dati letti dal foglio «VENDITE» (sola lettura), su tutti i contratti firmati, importi IVA inclusa. ' +
+      'Certi in KO = esito installazione in KO (KO installazione o KO ripensamento). ' +
+      'Certi in OK e incassati = colonna «Da considerare consolidato» uguale a INCASSATO. ' +
+      'Certi in OK da incassare = DA PAGARE DA PROCESSO oppure CONSOLIDATO (certo anche se non ancora installato). ' +
+      'In lavorazione = tutti gli altri: NON CONSOLIDATO o cella vuota senza KO. Le quattro voci sommate danno il totale dei contratti firmati.</p>';
+    el.innerHTML = h;
+    contatore(el.querySelector('.totale'));
+    return { righe: righe, mostrata: function () {} };
+  }
+  function collegaConsolidati(dati) {
+    // Dati estratti prima dell'arrivo della colonna: la pagina resta in attesa.
+    if (!dati.righe.length || dati.righe[0].stato === undefined) return;
+    AGGIORNAMENTI.consolidati = dati.ultimoAggiornamento;
+    PAGINE.consolidati = creaConsolidati(dati.righe);
+    if (paginaAttiva === 'consolidati') mostraAggiornamento();
+  }
+
   // Letture programmate dei file: dal lunedì al sabato alle 13:00 e alle 18:00 (stessi orari della routine).
   var ORE_LETTURA = [13, 18];
   var GIORNI = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
@@ -1129,7 +1158,7 @@
 
   iniziaPagine();
   carica('lead', 'LEAD_DATA', 'lead.json', 'data', true);
-  carica('firmati', 'VENDITE_DATA', 'vendite.json', 'dataFirma', false);
+  carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); }, false);
   carica('pagamenti', 'PAGAMENTI_DATA', 'pagamenti.json', collegaPagamenti, false);
   window.Dash = { pagine: PAGINE, categoriaProdotto: categoriaProdotto };
   window.LeadDash = { dati: window.LEAD_DATA, categoriaProdotto: categoriaProdotto };
