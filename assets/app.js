@@ -765,6 +765,7 @@
       { campo: 'mese', nome: 'Periodo', etichetta: meseTxt, perChiave: true },
       { campo: 'categoria', nome: 'Prodotto' },
       { campo: 'area', nome: 'Area' },
+      { campo: 'segnalatore', nome: 'Segnalatore' },
       { campo: 'venditore', nome: 'Venditore' },
       { campo: 'stato', nome: 'Stato' }
     ];
@@ -802,7 +803,7 @@
       tabella('dettaglio', [['Riga', 'num'], ['Mese fattura', ''], ['Data firma', ''], ['Prodotto', ''], ['Area', ''], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'],
         ['Segnalatore', ''], ['Contratto', ''], ['Compenso segn.', 'num eur'], ['Modalità', ''], ['Venditore', ''], ['Compenso vend.', 'num eur'], ['Uscite', 'num eur'], ['Margine', 'num eur']]) + '</section>' +
       '<p class="piede">Dati letti dal foglio «Riepilogo Totale» (sola lettura). Venduto = totale ordine IVA inclusa. Incassato da S.E. srl = gettone di vendita, imponibile IVA esclusa. ' +
-      'Uscite = compenso segnalatore (colonna Z) più compenso venditore (colonna AH) del file; le celle vuote o in errore (#N/D) sono ignorate. Margine = gettone imponibile meno uscite. ' +
+      'Uscite = compenso segnalatore (colonna Z) più compenso venditore (colonna AI) del file; le celle vuote o in errore (#N/D) sono ignorate. Margine = gettone imponibile meno uscite. ' +
       'Gli ordini «incassati, da pagare alle persone» hanno il margine ancora in errore nel file: le loro uscite già scritte sono contate, il margine resta fuori dai totali finché il file non lo calcola. ' +
       'In pagina non ci sono nomi di clienti né codici ordine.</p>';
     el.innerHTML = h;
