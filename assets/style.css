@@ -330,5 +330,7 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 .kpi.macro { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .kpi.macro dd { font-size: 1.6rem; }
 .kpi.macro dd.sotto { font-size: .9rem; color: var(--tenue); }
+.kpi.macro dd.voce { font-size: 1.15rem; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .1rem .6rem; }
+.kpi.macro dd.voce span { font-size: .8rem; font-weight: 500; color: var(--tenue); }
 .kpi.macro .stato-ko::before { background: #fb923c; box-shadow: 0 0 12px #fb923c; }
 .kpi.macro .stato-lavorazione::before { background: #a1a1aa; box-shadow: none; }
