@@ -325,3 +325,10 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 .mappa-scala { display: flex; align-items: center; justify-content: center; gap: .5rem; margin: 0 0 .9rem; font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--tenue); }
 .mappa-scala i { width: 7rem; height: .45rem; border-radius: 999px; background: linear-gradient(90deg, #394426, var(--accento)); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .6); }
 @media (prefers-reduced-motion: reduce) { .mappa path { transition: none; } }
+
+/* Contratti consolidati: quattro riquadri macro (numero ed euro) */
+.kpi.macro { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+.kpi.macro dd { font-size: 1.6rem; }
+.kpi.macro dd.sotto { font-size: .9rem; color: var(--tenue); }
+.kpi.macro .stato-ko::before { background: #fb923c; box-shadow: 0 0 12px #fb923c; }
+.kpi.macro .stato-lavorazione::before { background: #a1a1aa; box-shadow: none; }
