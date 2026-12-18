@@ -334,3 +334,4 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 .kpi.macro dd.voce span { font-size: .8rem; font-weight: 500; color: var(--tenue); }
 .kpi.macro .stato-ko::before { background: #fb923c; box-shadow: 0 0 12px #fb923c; }
 .kpi.macro .stato-lavorazione::before { background: #a1a1aa; box-shadow: none; }
+.filtro-riga.scenario { margin-top: .8rem; }
