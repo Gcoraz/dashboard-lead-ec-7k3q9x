@@ -335,3 +335,19 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 .kpi.macro .stato-ko::before { background: #fb923c; box-shadow: 0 0 12px #fb923c; }
 .kpi.macro .stato-lavorazione::before { background: #a1a1aa; box-shadow: none; }
 .filtro-riga.scenario { margin-top: .8rem; }
+
+/* Macro filtri (raggruppano più uffici): colore diverso e spiegazione al passaggio del mouse */
+.chip.macro { position: relative; border-color: #38bdf8; color: #7dd3fc; background-color: #0c2a3a; font-weight: 600; }
+.chip.macro small { color: #7dd3fc; }
+.chip.macro:hover:not(:disabled) { border-color: #7dd3fc; }
+.chip.macro[aria-pressed="true"], .chip.macro[aria-pressed="true"]:hover:not(:disabled) { background: #38bdf8; border-color: #38bdf8; color: #04202e; }
+.chip.macro[aria-pressed="true"] small { color: rgba(4, 32, 46, .7); }
+.chip.macro::after {
+  content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 8px); z-index: 20;
+  width: max-content; max-width: min(320px, 80vw); padding: .5rem .7rem; border-radius: 8px;
+  background: #0c2a3a; border: 1px solid #38bdf8; color: #e0f2fe; font-size: .8rem; font-weight: 400; line-height: 1.4;
+  text-align: left; white-space: normal; box-shadow: 0 8px 20px rgba(0, 0, 0, .6);
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s;
+}
+.chip.macro:hover, .chip.macro:focus-visible { z-index: 30; }
+.chip.macro:hover::after, .chip.macro:focus-visible::after { opacity: 1; visibility: visible; }
