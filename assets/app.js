@@ -257,6 +257,14 @@
       Array.prototype.forEach.call(el.querySelectorAll('[data-f="' + campo + '"] .chip[data-valore]'), function (b) {
         b.setAttribute('aria-pressed', String(st.sel[campo].has(b.dataset.valore)));
       });
+      aggiornaMacro(campo);
+    }
+    // Un macro filtro è acceso quando sono accesi tutti gli uffici che comprende (quelli presenti nei dati).
+    function aggiornaMacro(campo) {
+      Array.prototype.forEach.call(el.querySelectorAll('[data-f="' + campo + '"] .chip.macro'), function (b) {
+        var pres = JSON.parse(b.dataset.membri);
+        b.setAttribute('aria-pressed', String(pres.length > 0 && pres.every(function (v) { return st.sel[campo].has(v); })));
+      });
     }
     function alterna(campo, chiave) {
       var set = st.sel[campo];
@@ -551,8 +559,23 @@
       Array.prototype.forEach.call(cont.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset[attr] === val)); });
     }
 
-    function rigaChips(campo, voci) {
+    function rigaChips(campo, voci, macro) {
       var cont = q('[data-f="' + campo + '"]');
+      (macro || []).forEach(function (m) {
+        var pres = m.voci.filter(function (c) { return voci.some(function (v) { return v.chiave === c; }); });
+        var n = voci.reduce(function (s, v) { return pres.indexOf(v.chiave) >= 0 ? s + v.n : s; }, 0);
+        var b = chip(m.nome, n);
+        b.classList.add('macro');
+        b.dataset.membri = JSON.stringify(pres);
+        b.dataset.tip = 'Comprende: ' + m.voci.join(', ');
+        b.setAttribute('aria-label', m.nome + '. Comprende: ' + m.voci.join(', '));
+        b.addEventListener('click', function () {
+          var set = st.sel[campo], tutti = pres.length > 0 && pres.every(function (v) { return set.has(v); });
+          pres.forEach(function (v) { if (tutti) set.delete(v); else set.add(v); });
+          sincronizza(campo); applica();
+        });
+        cont.appendChild(b);
+      });
       voci.forEach(function (v, i) {
         var b = chip(v.chiave, v.n);
         b.dataset.valore = v.chiave;
@@ -561,6 +584,7 @@
           var set = st.sel[campo];
           if (set.has(v.chiave)) set.delete(v.chiave); else set.add(v.chiave);
           b.setAttribute('aria-pressed', String(set.has(v.chiave)));
+          aggiornaMacro(campo);
           applica();
         });
         cont.appendChild(b);
@@ -610,7 +634,7 @@
           return { chiave: c, n: t ? t.n : 0 };
         });
       }
-      rigaChips(f.campo, voci);
+      rigaChips(f.campo, voci, f.macro);
     });
     // Misura (solo pagine con importo)
     var cm = q('[data-r="misura"]');
@@ -627,7 +651,7 @@
       st.preset = 'tutto';
       cfg.filtri.forEach(function (f) { st.sel[f.campo].clear(); });
       inDa.value = ''; inA.value = '';
-      Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
+      Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore], .chip.macro'), function (b) { b.setAttribute('aria-pressed', 'false'); });
       segna(cp, 'preset', st.preset); applica();
     });
     segna(cp, 'preset', st.preset);
@@ -647,9 +671,14 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
 
+  // Macro filtri degli uffici: un pulsante che accende insieme più uffici (i nomi sono quelli scritti nei fogli).
+  var MACRO_UFFICI = [
+    { nome: 'Sicilia', voci: ['CO-STANZE', 'WB SIRACUSA', 'TEAM LEAD', 'SELLING ENERGIA ISPICA', 'TLS NEXT CATANIA', 'SUPERVISOR', 'WB AVOLA', 'PECORAIO'] }
+  ];
+
   var FILTRI_BASE = [
     { campo: 'categoria', nome: 'Prodotto', fisse: CATEGORIE },
-    { campo: 'gruppo', nome: 'Ufficio' },
+    { campo: 'gruppo', nome: 'Ufficio', macro: MACRO_UFFICI },
     { campo: 'regione', nome: 'Regione' }
   ];
   var BLOCCHI_BASE = [
@@ -1031,7 +1060,27 @@
     return { righe: righeTutte, applica: applica, riepilogo: riepilogo, mostrata: function () { Object.keys(charts).forEach(function (k) { charts[k].resize(); }); } };
   }
 
+  // Accordo: queste persone non hanno compensi diretti sulle vendite, quindi il loro compenso non e' mai "da definire": e' zero.
+  var SENZA_COMPENSO = ['CANNIZZARO MARCO', "GIOSUE' GIACOMO", 'NONNARI LUCIA FRANCESCA'];
+  function senzaCompensi(dati) {
+    dati.righe.forEach(function (r) {
+      if (!r.daDefinire) return;
+      if (r.segCompenso == null && SENZA_COMPENSO.indexOf(r.segnalatore) >= 0) {
+        r.segCompenso = 0; r.segCalcolato = 0; r.segTipo = r.segTipo || 'NESSUNO'; r.segMese = r.segMese || 'MAI'; r.segModalita = 'NESSUNA';
+      }
+      if (r.venCompenso == null && SENZA_COMPENSO.indexOf(r.venditore) >= 0) {
+        r.venCompenso = 0; r.venTipo = r.venTipo || 'NESSUNO'; r.venMese = r.venMese || 'MAI';
+      }
+      if (r.segCompenso != null && r.venCompenso != null) { // ora l'ordine e' completo: calcolo uscita e margine
+        r.daDefinire = false;
+        r.uscita = (r.segCompenso || 0) + (r.venCompenso || 0);
+        r.margine = (r.gettone || 0) - r.uscita;
+      }
+    });
+  }
+
   function collegaPagamenti(dati) {
+    senzaCompensi(dati);
     dati.righe.forEach(function (r) {
       r.categoria = categoriaProdotto(r.prodotto);
       r.stato = r.daDefinire ? 'Incassato, margine da definire' : 'Margine definito';
