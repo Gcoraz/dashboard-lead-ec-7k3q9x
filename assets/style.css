@@ -355,3 +355,8 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 /* Contributi: costo che non va in tasca al commerciale (colore distinto dalle uscite) */
 td.contributi { color: #a78bfa; }
 .kpi .contributi dt, .kpi .contributi dd { color: #a78bfa; }
+
+/* Pagina KPI Sales e MKT: due aree (Sales / MKT) che si alternano */
+.sez-kpi { display: grid; gap: 1.1rem; min-width: 0; }
+.sez-kpi[hidden] { display: none; }
+.blocco > .nota { margin: 0 0 .8rem; }
