@@ -351,3 +351,7 @@ h1 { line-height: 1.25; padding-bottom: .12em; }
 }
 .chip.macro:hover, .chip.macro:focus-visible { z-index: 30; }
 .chip.macro:hover::after, .chip.macro:focus-visible::after { opacity: 1; visibility: visible; }
+
+/* Contributi: costo che non va in tasca al commerciale (colore distinto dalle uscite) */
+td.contributi { color: #a78bfa; }
+.kpi .contributi dt, .kpi .contributi dd { color: #a78bfa; }
