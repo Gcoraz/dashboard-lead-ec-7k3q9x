@@ -1100,6 +1100,7 @@
     }
     if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
     CONS.pagamenti = dati.righe; collegaConsolidati(); // seconda riga dei consolidati: provvigioni S.E. srl
+    collegaKpi(); // il gettone atteso dei KPI usa la quota media del gettone sul venduto
   }
 
   /* ---------- Pagina CONTRATTI CONSOLIDATI: quattro dati macro sui contratti firmati ---------- */
@@ -1180,6 +1181,279 @@
     if (paginaAttiva === 'consolidati') mostraAggiornamento();
   }
 
+  /* ---------- Pagina KPI SALES e MKT: indicatori su contratti firmati e lead ---------- */
+  // Stime dichiarate in pagina: la quota di successo dei «da incassare» e la quota di lavorazione (scenari 5/8/10) sono ipotesi, non dati del file.
+  var PESO_DA_INCASSARE = 90;  // % del gettone stimata incassata sui contratti «certi in OK da incassare»
+  var GIORNI_FERMA = 90;       // una lavorazione piu' vecchia di cosi' e' considerata ferma
+  var MIN_LEAD_FONTE = 30;     // sotto questa soglia di lead la conversione di una fonte non e' confrontabile
+  var KPI = { lead: null, vendite: null, scenario: 5 };
+  var ALIAS_FONTE = { "SCEGLI PIU'": 'SCEGLI PIU', 'OUT CIVITANOVA': 'CIVITANOVA OUT' };
+  var COLORE_DA_INCASSARE = '#38bdf8';
+
+  function fonte(g) { var s = String(g || '').replace(/\s+/g, ' ').trim().toUpperCase(); return ALIAS_FONTE[s] || s || NON_IND; }
+  function giorniTra(da, a) { return Math.round((new Date(a + 'T00:00:00Z') - new Date(da + 'T00:00:00Z')) / 86400000); }
+  function conStato(righe, s) { return righe.filter(function (r) { return r.stato === s; }); }
+  function nChiusi(righe) { return righe.filter(function (r) { return r.stato !== 'lavorazione'; }).length; }
+  function quotaKo(righe) { var c = nChiusi(righe); return c ? conStato(righe, 'ko').length / c : null; }
+  function pc(x) { return x == null ? '–' : fmt(x * 100, 1) + '%'; }
+  var MIN_CHIUSI = 10; // sotto questa soglia il tasso KO di un gruppo e' poco affidabile
+  function koTxt(righe) {
+    var x = quotaKo(righe), poco = nChiusi(righe) < MIN_CHIUSI;
+    return x == null ? ['–', 'num zero'] : [pc(x) + (poco ? '*' : ''), 'num' + (poco ? ' zero' : '')];
+  }
+  function raggruppa(righe, fn) {
+    var m = new Map();
+    righe.forEach(function (r) { var k = fn(r); if (k == null) return; if (!m.has(k)) m.set(k, []); m.get(k).push(r); });
+    return m;
+  }
+  function gettoneAtteso(righe, qGett, scen) {
+    var s = 0;
+    righe.forEach(function (r) {
+      var p = r.stato === 'pagato' ? 1 : r.stato === 'daIncassare' ? PESO_DA_INCASSARE / 100 : r.stato === 'lavorazione' ? scen / 100 : 0;
+      s += (r.importo || 0) * p;
+    });
+    return s * qGett;
+  }
+
+  function creaKpi(lead, vend) {
+    var el = $('pag-kpi'), oggi = isoLocale(new Date()), charts = {};
+    var pag = CONS.pagamenti;
+    var qGett = pag && pag.length && som(pag, 'venduto') ? som(pag, 'gettone') / som(pag, 'venduto') : null;
+    function q(s) { return el.querySelector(s); }
+    function tabella(nome, colonne) {
+      return '<div class="scorri"><table data-t="' + nome + '"><thead><tr>' + colonne.map(function (c) {
+        return '<th scope="col"' + (c[1] ? ' class="' + c[1] + '"' : '') + '>' + c[0] + '</th>';
+      }).join('') + '</tr></thead><tbody></tbody></table></div>';
+    }
+    function riempi(nome, righe) {
+      var tb = q('[data-t="' + nome + '"] tbody');
+      tb.textContent = '';
+      righe.forEach(function (r) { var tr = tb.insertRow(); r.forEach(function (c) { cella(tr, c[0], c[1]); }); });
+    }
+    function scheda(dt, valore, sotto, delta) {
+      return '<div><dt>' + dt + '</dt><dd>' + valore + '</dd>' + (sotto ? '<dd class="sotto' + (delta ? ' delta ' + delta : '') + '">' + sotto + '</dd>' : '') + '</div>';
+    }
+    function ultime4(righe, campo) {
+      var a = addGiorni(oggi, -28), b = addGiorni(oggi, -56);
+      var cur = righe.filter(function (r) { return r[campo] && r[campo] > a && r[campo] <= oggi; }).length;
+      var prev = righe.filter(function (r) { return r[campo] && r[campo] > b && r[campo] <= a; }).length;
+      return { cur: cur, prev: prev, v: variazione(cur, prev, 'rel') };
+    }
+    function trend(x) { return x.v ? x.v.testo + ' sulle 4 settimane prima (' + fmt(x.prev) + ')' : 'prima: ' + fmt(x.prev); }
+    var vive = vend.filter(function (r) { return r.stato !== 'ko'; });
+    var leadF = raggruppa(lead, function (r) { return fonte(r.gruppo); });
+    var vendF = raggruppa(vend, function (r) { return fonte(r.gruppo); });
+    var catL = raggruppa(lead, function (r) { return r.categoria || categoriaProdotto(r.prodotto); });
+    var catV = raggruppa(vend, function (r) { return r.categoria || categoriaProdotto(r.prodotto); });
+    var mesiV = raggruppa(vend, function (r) { return r.dataFirma ? r.dataFirma.slice(0, 7) : null; });
+    var mesiL = raggruppa(lead, function (r) { return r.data ? r.data.slice(0, 7) : null; });
+    function get(m, k) { return m.get(k) || []; }
+
+    var h = '<h1>KPI Sales e MKT</h1>' +
+      '<div class="filtro-riga"><span class="filtro-nome">Area</span><div class="chips" role="group" aria-label="Area degli indicatori">' +
+      '<button type="button" class="chip" data-sez="sales" aria-pressed="true">KPI Sales</button>' +
+      '<button type="button" class="chip" data-sez="mkt" aria-pressed="false">KPI MKT</button></div></div>' +
+
+      /* ----- SALES ----- */
+      '<div class="sez-kpi" data-area="sales">' +
+      '<section class="totale"><div class="totale-num"><h2>Tasso KO sui contratti chiusi</h2>' +
+      '<p class="numero-grande" data-r="s-tot"></p><p class="importo-totale" data-r="s-sotto"></p>' +
+      '<div class="filtro-riga scenario"><span class="filtro-nome">Lavorazione pagata al</span><div class="chips" data-r="s-scen" role="group" aria-label="Scenario sulla lavorazione">' +
+      [5, 8, 10].map(function (p) { return '<button type="button" class="chip" data-scenario="' + p + '">' + p + '%</button>'; }).join('') +
+      '</div></div></div><dl class="kpi macro" data-r="s-kpi"></dl></section>' +
+      '<section class="blocco"><h2>Firme per mese e tasso KO sui chiusi</h2>' +
+      '<div class="grafico alto"><canvas data-r="graf-sales" role="img" aria-label="Grafico: contratti firmati per mese divisi per stato, con il tasso KO sui chiusi"></canvas></div>' +
+      '<p class="nota">I mesi recenti hanno pochi KO perché molti contratti sono ancora in lavorazione: per questo il tasso è calcolato sui soli contratti chiusi (KO, incassati, da incassare).</p>' +
+      tabella('s-mese', [['Mese di firma', ''], ['Firmati', 'num'], ['Incassati', 'num'], ['Da incassare', 'num'], ['In lavorazione', 'num'], ['KO', 'num'], ['KO su chiusi', 'num'], ['Importo firmato', 'num eur'], ['Gettone atteso', 'num eur']]) + '</section>' +
+      '<h2 class="titolo-gruppo">Dove si perde e dove si guadagna</h2>' +
+      '<section class="blocco largo"><h2>Per consulente</h2>' +
+      tabella('s-cons', [['Consulente', ''], ['Firmati', 'num'], ['Incassati', 'num'], ['Da incassare', 'num'], ['In lavorazione', 'num'], ['KO', 'num'], ['KO su chiusi', 'num'], ['Importo medio', 'num eur'], ['Gettone atteso', 'num eur']]) + '</section>' +
+      '<div class="tre"><section class="blocco largo"><h2>Per fascia di importo</h2>' +
+      tabella('s-fascia', [['Importo del contratto', ''], ['Firmati', 'num'], ['KO', 'num'], ['KO su chiusi', 'num'], ['In lavorazione', 'num'], ['Importo firmato', 'num eur']]) + '</section>' +
+      '<section class="blocco largo"><h2>Lavorazione per anzianità dalla firma</h2>' +
+      tabella('s-anz', [['Giorni dalla firma', ''], ['Contratti', 'num'], ['% lavorazione', 'num'], ['Importo', 'num eur'], ['Gettone atteso', 'num eur']]) + '</section></div>' +
+      '</div>' +
+
+      /* ----- MKT ----- */
+      '<div class="sez-kpi" data-area="mkt" hidden>' +
+      '<section class="totale"><div class="totale-num"><h2>Contratti firmati ogni 100 lead</h2>' +
+      '<p class="numero-grande" data-r="m-tot"></p><p class="importo-totale" data-r="m-sotto"></p></div><dl class="kpi macro" data-r="m-kpi"></dl></section>' +
+      '<section class="blocco"><h2>Lead e firme per mese</h2>' +
+      '<div class="grafico alto"><canvas data-r="graf-mkt" role="img" aria-label="Grafico: lead ricevuti e contratti firmati per mese"></canvas></div>' +
+      tabella('m-mese', [['Mese', ''], ['Lead', 'num'], ['Firme nel mese', 'num'], ['Firme ogni 100 lead', 'num'], ['KO su chiusi', 'num']]) + '</section>' +
+      '<h2 class="titolo-gruppo">Quali fonti rendono</h2>' +
+      '<section class="blocco largo"><h2>Per fonte dei lead</h2>' +
+      tabella('m-fonte', [['Fonte', ''], ['Lead', 'num'], ['Firmati', 'num'], ['Firmati ogni 100 lead', 'num'], ['KO su chiusi', 'num'], ['Contratti non KO', 'num'], ['Lead per contratto non KO', 'num'], ['Importo non KO', 'num eur']]) + '</section>' +
+      '<div class="tre"><section class="blocco largo"><h2>Per prodotto</h2>' +
+      tabella('m-prod', [['Prodotto', ''], ['Lead', 'num'], ['Firmati', 'num'], ['Firmati ogni 100 lead', 'num'], ['KO su chiusi', 'num'], ['Importo medio', 'num eur']]) + '</section>' +
+      '<section class="blocco largo"><h2>Velocità: giorni dal lead alla firma</h2>' +
+      tabella('m-vel', [['Giorni', ''], ['Contratti', 'num'], ['%', 'num'], ['KO su chiusi', 'num'], ['Importo medio', 'num eur']]) + '</section></div>' +
+      '</div>' +
+      '<p class="piede">Dati letti dai fogli «LEAD» e «VENDITE» (sola lettura). Chiusi = contratti in KO, incassati o certi da incassare: le lavorazioni non contano ancora come esito. ' +
+      'Un asterisco (*) segna un tasso KO calcolato su meno di ' + MIN_CHIUSI + ' contratti chiusi: poco affidabile, e nel grafico non viene disegnato. ' +
+      'Gettone atteso realistico = importo × quota media del gettone sul venduto (file provvigioni) × quota di successo per stato: incassati 100%, da incassare ' + PESO_DA_INCASSARE + '%, KO 0%, lavorazione secondo lo scenario scelto. ' +
+      'Le quote 90% e 5/8/10% sono ipotesi, non dati del file. Lavorazione ferma = ancora in lavorazione oltre ' + GIORNI_FERMA + ' giorni dopo la firma. ' +
+      'Firmati ogni 100 lead mette a confronto due elenchi, non segue ogni singolo lead: non è un tasso di coorte. Per una fonte con meno di ' + MIN_LEAD_FONTE + ' lead, o con più firmati che lead, resta «n.d.». ' +
+      'Il tempo dal lead alla firma si conosce solo per i contratti con la data del lead scritta nel foglio. Manca la data di incasso nel file: il tempo dalla firma all\'incasso non si può ancora calcolare.</p>';
+    el.innerHTML = h;
+    var conta = { sales: contatore(q('[data-area="sales"] .totale')), mkt: contatore(q('[data-area="mkt"] .totale')) };
+
+    /* ----- Parti che non dipendono dallo scenario ----- */
+    function graficoSales(mesi) {
+      if (charts.sales) charts.sales.destroy();
+      function barra(nome, st, colore) { return { type: 'bar', label: nome, data: mesi.map(function (k) { return conStato(get(mesiV, k), st).length; }), backgroundColor: sfum(colore, false), borderColor: 'rgba(255, 255, 255, .18)', borderWidth: 1, borderRadius: 4, stack: 'stati', order: 2 }; }
+      charts.sales = new Chart(q('[data-r="graf-sales"]'), {
+        type: 'bar',
+        data: {
+          labels: mesi.map(meseTxt),
+          datasets: [barra('Incassati', 'pagato', COLORE), barra('Da incassare', 'daIncassare', COLORE_DA_INCASSARE), barra('In lavorazione', 'lavorazione', COLORE_ND), barra('KO', 'ko', '#fb923c'),
+            { type: 'line', label: 'KO su chiusi (%)', yAxisID: 'y1', order: 1, borderColor: '#f4f4f5', backgroundColor: '#f4f4f5', borderWidth: 2, pointRadius: 3, tension: .25,
+              spanGaps: true,
+              data: mesi.map(function (k) { var f = get(mesiV, k), x = quotaKo(f); return x == null || nChiusi(f) < MIN_CHIUSI ? null : Math.round(x * 1000) / 10; }) }]
+        },
+        options: Object.assign({}, baseOpt, {
+          interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ': ' + (c.dataset.yAxisID === 'y1' ? fmt(c.parsed.y, 1) + '%' : fmt(c.parsed.y)); } } } },
+          scales: { x: { stacked: true, grid: { display: false } }, y: { stacked: true, beginAtZero: true, ticks: { callback: function (v) { return fmt(v); } } },
+            y1: { position: 'right', min: 0, max: 100, grid: { drawOnChartArea: false }, ticks: { callback: function (v) { return v + '%'; } } } }
+        })
+      });
+    }
+    function graficoMkt(mesi) {
+      if (charts.mkt) charts.mkt.destroy();
+      charts.mkt = new Chart(q('[data-r="graf-mkt"]'), {
+        type: 'bar',
+        data: {
+          labels: mesi.map(meseTxt),
+          datasets: [
+            { label: 'Lead', data: mesi.map(function (k) { return get(mesiL, k).length; }), backgroundColor: sfum(COLORE_ND, false), borderColor: 'rgba(255, 255, 255, .18)', borderWidth: 1, borderRadius: 4 },
+            { label: 'Contratti firmati', data: mesi.map(function (k) { return get(mesiV, k).length; }), backgroundColor: sfum(COLORE, false), borderColor: 'rgba(255, 255, 255, .18)', borderWidth: 1, borderRadius: 4 }
+          ]
+        },
+        options: Object.assign({}, baseOpt, {
+          plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ': ' + fmt(c.parsed.y); } } } },
+          scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { callback: function (v) { return fmt(v); } } } }
+        })
+      });
+    }
+    var mesiSales = Array.from(mesiV.keys()).sort();
+    var mesiMkt = Array.from(new Set(Array.from(mesiV.keys()).concat(Array.from(mesiL.keys())))).sort();
+    graficoSales(mesiSales); graficoMkt(mesiMkt);
+
+    function perCento(a, b) { return b && a <= b ? fmt(a * 100 / b, 1) : 'n.d.'; }
+
+    // Tabelle MKT (non dipendono dallo scenario)
+    riempi('m-mese', mesiMkt.map(function (k) {
+      var l = get(mesiL, k).length, f = get(mesiV, k);
+      return [[meseTxt(k), ''], [fmt(l), 'num'], [fmt(f.length), 'num'], [l ? fmt(f.length * 100 / l, 1) : 'n.d.', 'num'], koTxt(f)];
+    }));
+    var fonti = Array.from(new Set(Array.from(leadF.keys()).concat(Array.from(vendF.keys()))));
+    fonti.sort(function (a, b) { return get(leadF, b).length - get(leadF, a).length || get(vendF, b).length - get(vendF, a).length; });
+    riempi('m-fonte', fonti.map(function (k) {
+      var l = get(leadF, k).length, f = get(vendF, k), vive_ = f.filter(function (r) { return r.stato !== 'ko'; }), ok = l >= MIN_LEAD_FONTE && f.length <= l;
+      return [[k, ''], [fmt(l), 'num'], [fmt(f.length), 'num'], [ok ? fmt(f.length * 100 / l, 1) : 'n.d.', 'num' + (ok ? '' : ' zero')], koTxt(f),
+        [fmt(vive_.length), 'num'], [ok && vive_.length ? fmt(l / vive_.length, 1) : 'n.d.', 'num' + (ok && vive_.length ? '' : ' zero')], [euro(som(vive_, 'importo')), 'num eur']];
+    }));
+    var cats = CATEGORIE.filter(function (c) { return catL.has(c) || catV.has(c); });
+    riempi('m-prod', cats.map(function (c) {
+      var l = get(catL, c).length, f = get(catV, c);
+      return [[c, ''], [fmt(l), 'num'], [fmt(f.length), 'num'], [perCento(f.length, l), 'num'], koTxt(f), [f.length ? euro(som(f, 'importo') / f.length) : '–', 'num eur']];
+    }));
+    var conGiorni = vend.filter(function (r) { return r.giorni != null; });
+    var FASCE_GG = [['Stesso giorno', 0, 0], ['1 – 7 giorni', 1, 7], ['8 – 30 giorni', 8, 30], ['31 – 90 giorni', 31, 90], ['Oltre 90 giorni', 91, Infinity]];
+    riempi('m-vel', FASCE_GG.map(function (f) {
+      var g = conGiorni.filter(function (r) { return r.giorni >= f[1] && r.giorni <= f[2]; });
+      return [[f[0], ''], [fmt(g.length), 'num'], [perc(g.length, conGiorni.length), 'num'], koTxt(g), [g.length ? euro(som(g, 'importo') / g.length) : '–', 'num eur']];
+    }));
+    var gg = conGiorni.map(function (r) { return r.giorni; });
+    var mediaGg = gg.length ? gg.reduce(function (s, x) { return s + x; }, 0) / gg.length : null, medianaGg = mediana(gg);
+    var fontiOk = fonti.filter(function (k) { return get(leadF, k).length >= MIN_LEAD_FONTE && get(vendF, k).length <= get(leadF, k).length; });
+    function viveSuLead(k) { return get(vendF, k).filter(function (r) { return r.stato !== 'ko'; }).length / get(leadF, k).length; }
+    var migliore = fontiOk.slice().sort(function (a, b) { return viveSuLead(b) - viveSuLead(a); })[0];
+    var fontiKo = fonti.filter(function (k) { return nChiusi(get(vendF, k)) >= 20; });
+    var peggiore = fontiKo.slice().sort(function (a, b) { return quotaKo(get(vendF, b)) - quotaKo(get(vendF, a)); })[0];
+    var tLead = ultime4(lead, 'data');
+    q('[data-r="m-tot"]').textContent = lead.length ? fmt(vend.length * 100 / lead.length, 1) : '–';
+    q('[data-r="m-sotto"]').textContent = fmt(vend.length) + ' contratti firmati su ' + fmt(lead.length) + ' lead ricevuti';
+    q('[data-r="m-kpi"]').innerHTML =
+      scheda('Contratti non KO ogni 100 lead', lead.length ? fmt(vive.length * 100 / lead.length, 1) : '–', fmt(vive.length) + ' contratti non KO (incassati, da incassare, in lavorazione)') +
+      scheda('Lead per ogni contratto non KO', vive.length ? fmt(lead.length / vive.length, 1) : '–', 'quanti lead servono per un contratto vivo') +
+      scheda('Tempo dal lead alla firma', medianaGg == null ? '–' : fmt(medianaGg, 0) + (medianaGg === 1 ? ' giorno' : ' giorni'), medianaGg == null ? '' : 'mediana · media ' + fmt(mediaGg, 1) + ' giorni su ' + fmt(gg.length) + ' contratti con data del lead') +
+      scheda('Fonte che rende di più', migliore || '–', migliore ? fmt(viveSuLead(migliore) * 100, 1) + ' contratti non KO ogni 100 lead (fonti da ' + MIN_LEAD_FONTE + ' lead in su)' : 'dati insufficienti') +
+      scheda('Fonte con più KO', peggiore || '–', peggiore ? pc(quotaKo(get(vendF, peggiore))) + ' dei contratti chiusi in KO (fonti con almeno 20 chiusi)' : 'dati insufficienti') +
+      scheda('Lead delle ultime 4 settimane', fmt(tLead.cur), trend(tLead), tLead.v ? tLead.v.classe : '');
+    conta.mkt.ferma();
+
+    /* ----- Parti che dipendono dallo scenario (lavorazione al 5%, 8%, 10%) ----- */
+    function sales() {
+      var scen = KPI.scenario, nKo = conStato(vend, 'ko').length, lav = conStato(vend, 'lavorazione');
+      var gett = function (righe) { return qGett == null ? null : gettoneAtteso(righe, qGett, scen); };
+      var eg = function (righe) { var g = gett(righe); return g == null ? 'n.d.' : euro(g); };
+      var ferme = lav.filter(function (r) { return r.dataFirma && giorniTra(r.dataFirma, oggi) > GIORNI_FERMA; });
+      var ordinati = vend.map(function (r) { return r.importo || 0; }).sort(function (a, b) { return b - a; });
+      var top10 = ordinati.slice(0, 10).reduce(function (s, x) { return s + x; }, 0), totEur = som(vend, 'importo');
+      var imp = vend.filter(function (r) { return r.importo != null; }).map(function (r) { return r.importo; });
+      var tFirme = ultime4(vend, 'dataFirma'), g = gett(vend);
+      q('[data-r="s-tot"]').textContent = pc(quotaKo(vend));
+      q('[data-r="s-sotto"]').textContent = fmt(nKo) + ' KO su ' + fmt(nChiusi(vend)) + ' contratti chiusi · ' + fmt(lav.length) + ' ancora in lavorazione, non contati';
+      q('[data-r="s-kpi"]').innerHTML =
+        scheda('KO sul totale dei firmati', pc(nKo / (vend.length || 1)), fmt(nKo) + ' su ' + fmt(vend.length) + ' contratti firmati') +
+        scheda('Gettone atteso realistico', g == null ? 'n.d.' : euro(g), 'incassati 100% · da incassare ' + PESO_DA_INCASSARE + '% · lavorazione ' + scen + '% · KO 0%') +
+        scheda('Importo medio contratto', imp.length ? euro(imp.reduce(function (s, x) { return s + x; }, 0) / imp.length) : '–', 'mediana ' + (imp.length ? euro(mediana(imp)) : '–')) +
+        scheda('Lavorazione ferma oltre ' + GIORNI_FERMA + ' giorni', fmt(ferme.length) + (ferme.length === 1 ? ' contratto' : ' contratti'), euro(som(ferme, 'importo')) + ' · ' + perc(ferme.length, lav.length) + ' della lavorazione') +
+        scheda('Peso dei 10 contratti maggiori', pc(totEur ? top10 / totEur : null), euro(top10) + ' su ' + euro(totEur)) +
+        scheda('Firme delle ultime 4 settimane', fmt(tFirme.cur), trend(tFirme), tFirme.v ? tFirme.v.classe : '');
+      riempi('s-mese', mesiSales.map(function (k) {
+        var f = get(mesiV, k);
+        return [[meseTxt(k), ''], [fmt(f.length), 'num'], [fmt(conStato(f, 'pagato').length), 'num'], [fmt(conStato(f, 'daIncassare').length), 'num'], [fmt(conStato(f, 'lavorazione').length), 'num'],
+          [fmt(conStato(f, 'ko').length), 'num'], koTxt(f), [euro(som(f, 'importo')), 'num eur'], [eg(f), 'num eur']];
+      }));
+      var cons = raggruppa(vend, function (r) { return r.consulente || NON_IND; });
+      riempi('s-cons', Array.from(cons.keys()).sort(function (a, b) { return cons.get(b).length - cons.get(a).length; }).map(function (k) {
+        var f = cons.get(k);
+        return [[k, ''], [fmt(f.length), 'num'], [fmt(conStato(f, 'pagato').length), 'num'], [fmt(conStato(f, 'daIncassare').length), 'num'], [fmt(conStato(f, 'lavorazione').length), 'num'],
+          [fmt(conStato(f, 'ko').length), 'num'], koTxt(f), [euro(som(f, 'importo') / f.length), 'num eur'], [eg(f), 'num eur']];
+      }));
+      var FASCE = [['Fino a 999 €', 0, 1000], ['1.000 – 4.999 €', 1000, 5000], ['5.000 – 9.999 €', 5000, 10000], ['10.000 € e oltre', 10000, Infinity]];
+      riempi('s-fascia', FASCE.map(function (b) {
+        var f = vend.filter(function (r) { return r.importo != null && r.importo >= b[1] && r.importo < b[2]; });
+        return [[b[0], ''], [fmt(f.length), 'num'], [fmt(conStato(f, 'ko').length), 'num'], koTxt(f), [fmt(conStato(f, 'lavorazione').length), 'num'], [euro(som(f, 'importo')), 'num eur']];
+      }));
+      var ANZ = [['0 – 30 giorni', 0, 30], ['31 – 60 giorni', 31, 60], ['61 – 90 giorni', 61, 90], ['91 – 180 giorni (ferme)', 91, 180], ['Oltre 180 giorni (ferme)', 181, Infinity]];
+      riempi('s-anz', ANZ.map(function (b) {
+        var f = lav.filter(function (r) { var d = r.dataFirma ? giorniTra(r.dataFirma, oggi) : -1; return d >= b[1] && d <= b[2]; });
+        return [[b[0], ''], [fmt(f.length), 'num'], [perc(f.length, lav.length), 'num'], [euro(som(f, 'importo')), 'num eur'], [eg(f), 'num eur']];
+      }));
+      Array.prototype.forEach.call(el.querySelectorAll('[data-scenario]'), function (b) { b.setAttribute('aria-pressed', String(+b.dataset.scenario === scen)); });
+      conta.sales.ferma();
+    }
+    sales();
+    q('[data-r="s-scen"]').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-scenario]');
+      if (b) { KPI.scenario = +b.dataset.scenario; sales(); }
+    });
+    // Cambio area: Sales / MKT (i grafici nascosti si ridisegnano alla misura giusta).
+    var area = 'sales';
+    function mostraArea(a) {
+      area = a;
+      Array.prototype.forEach.call(el.querySelectorAll('[data-area]'), function (s) { s.hidden = s.dataset.area !== a; });
+      Array.prototype.forEach.call(el.querySelectorAll('[data-sez]'), function (b) { b.setAttribute('aria-pressed', String(b.dataset.sez === a)); });
+      Object.keys(charts).forEach(function (k) { charts[k].resize(); });
+    }
+    Array.prototype.forEach.call(el.querySelectorAll('[data-sez]'), function (b) { b.addEventListener('click', function () { mostraArea(b.dataset.sez); }); });
+    return {
+      mostrata: function () { mostraArea(area); },
+      distruggi: function () { Object.keys(charts).forEach(function (k) { charts[k].destroy(); }); }
+    };
+  }
+  function collegaKpi() {
+    if (!KPI.lead || !KPI.vendite || !KPI.vendite.righe.length || KPI.vendite.righe[0].stato === undefined) return;
+    if (PAGINE.kpi && PAGINE.kpi.distruggi) PAGINE.kpi.distruggi(); // si ridisegna quando arriva uno dei tre file
+    AGGIORNAMENTI.kpi = KPI.vendite.ultimoAggiornamento;
+    PAGINE.kpi = creaKpi(KPI.lead.righe, KPI.vendite.righe);
+    if (paginaAttiva === 'kpi') { mostraAggiornamento(); PAGINE.kpi.mostrata(); }
+  }
+
   // Letture programmate dei file: dal lunedì al sabato alle 13:00 e alle 18:00 (stessi orari della routine).
   var ORE_LETTURA = [13, 18];
   var GIORNI = ['dom', 'lun', 'mar', 'mer', 'gio', 'ven', 'sab'];
@@ -1226,6 +1500,7 @@
 
   function iniziaPagine() {
     Object.keys(PAGINE_VUOTE).forEach(function (id) { paginaVuota(id, PAGINE_VUOTE[id]); });
+    $('pag-kpi').innerHTML = '<h1>KPI Sales e MKT</h1><p class="attesa">In attesa dei dati di lead e contratti firmati.</p>';
     Array.prototype.forEach.call(document.querySelectorAll('.scheda'), function (b) {
       b.addEventListener('click', function () { mostraPagina(b.dataset.pagina); });
     });
@@ -1263,8 +1538,8 @@
   }
 
   iniziaPagine();
-  carica('lead', 'LEAD_DATA', 'lead.json', 'data', true);
-  carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); }, false);
+  carica('lead', 'LEAD_DATA', 'lead.json', function (d) { collega('lead', d, 'data'); KPI.lead = d; collegaKpi(); }, true);
+  carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); KPI.vendite = d; collegaKpi(); }, false);
   carica('pagamenti', 'PAGAMENTI_DATA', 'pagamenti.json', collegaPagamenti, false);
   window.Dash = { pagine: PAGINE, categoriaProdotto: categoriaProdotto };
   window.LeadDash = { dati: window.LEAD_DATA, categoriaProdotto: categoriaProdotto };
