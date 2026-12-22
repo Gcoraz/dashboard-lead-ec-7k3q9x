@@ -1107,11 +1107,21 @@
   // Lo stato di ogni contratto è calcolato da estrai_vendite.ps1 (colonna «DA CONSIDERARE CONSOLIDATO» + esito installazione).
   var STATI_CONS = [['ko', 'Certi in KO'], ['pagato', 'Certi in OK e incassati'], ['daIncassare', 'Certi in OK da incassare'], ['lavorazione', 'In lavorazione']];
   var SCENARI_CONS = [5, 8, 10]; // quota della lavorazione che si stima pagata a S.E. srl
-  var CONS = { vendite: null, pagamenti: null, scenario: 5 }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
-  function creaConsolidati(righe, pag) {
-    var el = $('pag-consolidati'), tot = righe.length, totEur = som(righe, 'importo');
-    var h = '<h1>Contratti consolidati</h1><section class="totale"><div class="totale-num"><h2>Contratti firmati</h2>' +
-      '<p class="numero-grande">' + fmt(tot) + '</p><p class="importo-totale">contratti firmati · ' + euro(totEur) + ' IVA inclusa</p></div><dl class="kpi macro">';
+  var CONS = { vendite: null, pagamenti: null, scenario: 5, sel: new Set() }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
+  function creaConsolidati(righeTutte, pag) {
+    // Filtro Venditore (colonna consulente del foglio VENDITE): a ogni clic la pagina si ridisegna sui soli contratti dei venditori scelti.
+    var el = $('pag-consolidati'), NESSUNO = 'Non indicato';
+    function nomeVend(r) { return r.consulente || NESSUNO; }
+    var righe = CONS.sel.size ? righeTutte.filter(function (r) { return CONS.sel.has(nomeVend(r)); }) : righeTutte;
+    if (!righe.length) { CONS.sel.clear(); righe = righeTutte; } // venditore scelto non più presente nei dati
+    var tot = righe.length, totEur = som(righe, 'importo');
+    var h = '<h1>Contratti consolidati</h1><search class="filtri" aria-label="Filtri">' +
+      '<div class="filtro-riga"><span class="filtro-nome">Venditore</span><div class="chips" data-f="consulente" role="group" aria-label="Venditore"></div></div>' +
+      '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="cons-azzera"' + (CONS.sel.size ? '' : ' disabled') + '>Azzera filtri</button>' +
+      '<span class="nota">Più pulsanti attivi = somma dei venditori. Nessun pulsante attivo = tutti.</span></div></search>' +
+      '<section class="totale"><div class="totale-num"><h2>Contratti firmati</h2>' +
+      '<p class="numero-grande">' + fmt(tot) + '</p><p class="importo-totale">contratti firmati · ' + euro(totEur) + ' IVA inclusa</p>' +
+      '<p class="selezione" data-r="cons-sel" aria-live="polite"></p></div><dl class="kpi macro">';
     STATI_CONS.forEach(function (s) {
       var g = righe.filter(function (r) { return r.stato === s[0]; }), eur = som(g, 'importo');
       h += '<div class="stato-' + s[0] + '"><dt>' + s[1] + '</dt><dd>' + fmt(g.length) + (g.length === 1 ? ' contratto' : ' contratti') + '</dd><dd>' + euro(eur) + '</dd>' +
@@ -1157,11 +1167,35 @@
         'Gli importi reali degli ordini già incassati sono nella pagina «Incassi e pagamenti». ';
     }
     h += '<p class="piede">Dati letti dal foglio «VENDITE» (sola lettura), su tutti i contratti firmati, importi IVA inclusa. ' +
+      'Filtro Venditore = colonna del consulente nel foglio «VENDITE»; le quote medie di gettone e costi restano quelle di tutti gli ordini, non del singolo venditore. ' +
       'Certi in KO = esito installazione in KO (KO installazione o KO ripensamento). ' +
       'Certi in OK e incassati = colonna «Da considerare consolidato» uguale a INCASSATO. ' +
       'Certi in OK da incassare = DA PAGARE DA PROCESSO oppure CONSOLIDATO (certo anche se non ancora installato). ' +
       'In lavorazione = tutti gli altri: NON CONSOLIDATO o cella vuota senza KO. Le quattro voci sommate danno il totale dei contratti firmati. ' + notaProv + '</p>';
     el.innerHTML = h;
+    // Pulsanti dei venditori, dal più presente al meno presente, con il numero di contratti firmati.
+    var box = el.querySelector('[data-f="consulente"]'), conteggi = {};
+    righeTutte.forEach(function (r) { var k = nomeVend(r); conteggi[k] = (conteggi[k] || 0) + 1; });
+    Object.keys(conteggi).sort(function (a, b) { return conteggi[b] - conteggi[a] || a.localeCompare(b); }).forEach(function (k) {
+      var b = chip(k, conteggi[k]);
+      b.dataset.valore = k; b.setAttribute('aria-pressed', String(CONS.sel.has(k)));
+      box.appendChild(b);
+    });
+    el.querySelector('[data-r="cons-sel"]').textContent = CONS.sel.size
+      ? 'Venditore: ' + Array.from(CONS.sel).join(', ') + ' · ' + fmt(tot) + ' contratti su ' + fmt(righeTutte.length)
+      : 'tutti i venditori, nessun filtro attivo';
+    function ridisegna(indice) {
+      PAGINE.consolidati = creaConsolidati(righeTutte, pag);
+      var c = el.querySelectorAll('[data-f="consulente"] .chip')[indice]; // il fuoco resta sul pulsante appena premuto
+      if (c) c.focus();
+    }
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-valore]');
+      if (!b) return;
+      if (CONS.sel.has(b.dataset.valore)) CONS.sel.delete(b.dataset.valore); else CONS.sel.add(b.dataset.valore);
+      ridisegna(Array.prototype.indexOf.call(box.children, b));
+    });
+    el.querySelector('[data-r="cons-azzera"]').addEventListener('click', function () { CONS.sel.clear(); ridisegna(0); });
     contatore(el.querySelector('.totale'));
     if (previsione) {
       previsione();
@@ -1170,7 +1204,7 @@
         if (b) { CONS.scenario = +b.dataset.scenario; previsione(); }
       });
     }
-    return { righe: righe, mostrata: function () {} };
+    return { righe: righeTutte, mostrata: function () {} };
   }
   function collegaConsolidati(dati) {
     // Dati estratti prima dell'arrivo della colonna: la pagina resta in attesa.
