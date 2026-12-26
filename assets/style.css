@@ -568,3 +568,47 @@ tr.riga-totale td { font-weight: 700; border-top: 2px solid var(--tasto-bordo); 
     mask-image: linear-gradient(90deg, #000 calc(100% - 2rem), transparent);
   }
 }
+
+/* ===== Schede delle cinque pagine come «targhe a squadra»: riquadri netti con gli angoli dei pannelli ===== */
+.schede { gap: .6rem; padding: 3px 2px 6px; }
+.scheda {
+  --squadra: var(--spento);
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: .62rem .9rem; border: 1px solid var(--tasto-bordo); border-radius: 2px; color: var(--tasto-testo);
+  background:
+    linear-gradient(var(--squadra), var(--squadra)) left top / 10px 2px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) left top / 2px 10px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) right bottom / 10px 2px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) right bottom / 2px 10px no-repeat,
+    linear-gradient(180deg, rgba(14, 22, 26, .9), rgba(6, 10, 13, .9));
+  box-shadow: 0 3px 0 #0b1114;
+  transition: color var(--t-rapido), border-color var(--t-rapido), transform var(--t-rapido), box-shadow var(--t-rapido);
+}
+.scheda:hover { --squadra: var(--tenue); color: var(--bianco); border-color: var(--spento); }
+.scheda:active { transform: translateY(3px); box-shadow: 0 0 0 #0b1114; }
+.scheda[aria-pressed="true"] {
+  --squadra: var(--accento);
+  color: var(--bianco); border-color: rgba(184, 245, 60, .55);
+  background:
+    linear-gradient(var(--squadra), var(--squadra)) left top / 10px 2px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) left top / 2px 10px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) right bottom / 10px 2px no-repeat,
+    linear-gradient(var(--squadra), var(--squadra)) right bottom / 2px 10px no-repeat,
+    linear-gradient(180deg, rgba(184, 245, 60, .22), rgba(184, 245, 60, .06));
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #0b1114, 0 0 26px -6px rgba(184, 245, 60, .7), inset 0 0 18px rgba(184, 245, 60, .12);
+  text-shadow: 0 0 14px rgba(184, 245, 60, .6);
+}
+/* PC: le targhe ci stanno tutte, quindi niente taglio dell'alone; sotto i 1700px si dividono la riga intera */
+@media (min-width: 901px) {
+  .schede { overflow: visible; }
+}
+@media (min-width: 901px) and (max-width: 1699px) {
+  .schede { gap: clamp(.35rem, .7vw, .6rem); }
+  .scheda { flex: 1 1 auto; padding-inline: clamp(.4rem, .9vw, .9rem); }
+}
+/* Telefono: targhe in una riga che scorre di lato */
+@media (max-width: 900px) {
+  .schede { gap: .45rem; padding-left: 2px; }
+  .scheda { font-size: .7rem; padding: .55rem .7rem; }
+}
