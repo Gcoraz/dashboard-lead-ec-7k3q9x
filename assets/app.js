@@ -12,6 +12,15 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // Livello degli effetti: su dispositivi lenti o con risparmio dati si spengono aloni e sfocature (classe su <html>, vedi style.css).
+  (function () {
+    var mq = function (q) { return !!(window.matchMedia && window.matchMedia(q).matches); };
+    var c = navigator.connection || {};
+    var lento = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+      mq('(prefers-reduced-data: reduce)') || mq('(prefers-reduced-transparency: reduce)') || c.saveData === true;
+    if (lento) document.documentElement.classList.add('effetti-leggeri');
+  })();
+
   // Numeri: SEMPRE con il punto delle migliaia (anche a 4 cifre) e la virgola decimale.
   function fmt(n, decimali) {
     var s = Number(n).toFixed(decimali || 0).split('.');
@@ -105,8 +114,8 @@
   }
 
   if (window.Chart) {
-    Chart.defaults.color = '#a1a1aa';
-    Chart.defaults.borderColor = '#26262b';
+    Chart.defaults.color = '#7d8a90';
+    Chart.defaults.borderColor = 'rgba(255, 255, 255, .07)';
     Chart.defaults.font.family = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
   }
   var MOTO_RIDOTTO = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -134,15 +143,95 @@
     });
   }
 
+  // Linea luminosa dell'andamento: bagliore dietro la linea (raggio da --alone-linea, 0 con effetti-leggeri) e area sfumata sotto.
+  function raggioLinea() {
+    var v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--alone-linea'));
+    return isNaN(v) ? 14 : v;
+  }
+  var LINEA_LUMINOSA = {
+    id: 'lineaLuminosa',
+    beforeDatasetDraw: function (chart) {
+      var r = raggioLinea(); chart.ctx.save();
+      if (r > 0) { chart.ctx.shadowColor = 'rgba(184, 245, 60, .85)'; chart.ctx.shadowBlur = r; }
+    },
+    afterDatasetDraw: function (chart) { chart.ctx.restore(); }
+  };
+  function areaLinea(c) {
+    var a = c.chart.chartArea;
+    if (!a) return 'rgba(184, 245, 60, .15)';
+    var g = c.chart.ctx.createLinearGradient(0, a.top, 0, a.bottom);
+    g.addColorStop(0, 'rgba(184, 245, 60, .32)'); g.addColorStop(1, 'rgba(184, 245, 60, 0)');
+    return g;
+  }
+
   // Numeri del totale complessivo: la prima volta che entrano nello schermo partono da zero e scorrono fino al valore.
   // Una volta per pagina a ogni apertura; al cambio filtro il valore si aggiorna subito (ferma()).
   var RE_NUM = /\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?/;
+
+  // Totale a cifre separate (contatore a scorrimento): ogni cifra sta in una casella con un nastro 0-9 che sale fino alla cifra.
+  // Il testo già formattato da fmt() entra com'è (punti delle migliaia compresi). Senza scorrimento con «riduci movimento» o
+  // .effetti-leggeri: lo decide lo stile (transition: none), qui il valore è sempre scritto subito.
+  function cifreApplica(el) {
+    var cifre = (el.dataset.valore || '').replace(/\D/g, '').split('');
+    Array.prototype.forEach.call(el.querySelectorAll('.nastro'), function (n, i) { n.style.setProperty('--d', cifre[i] || 0); });
+  }
+  function cifreScrivi(el, testo) {
+    el.dataset.valore = testo;
+    el.setAttribute('aria-label', testo); el.setAttribute('role', 'text');
+    var sig = testo.replace(/\d/g, '0');
+    if (el.dataset.firma === sig) { cifreApplica(el); return; }
+    // numero di cifre cambiato (o prima scrittura): si ricostruiscono le caselle, partendo da 0 e scorrendo al valore
+    el.dataset.firma = sig; el.setAttribute('data-cifre', ''); el.textContent = '';
+    var k = 0;
+    testo.split('').forEach(function (c) {
+      var s = document.createElement('span'); s.setAttribute('aria-hidden', 'true');
+      if (/\d/.test(c)) {
+        s.className = 'cifra';
+        var n = document.createElement('span'); n.className = 'nastro'; n.style.setProperty('--i', k++); n.style.setProperty('--d', 0);
+        for (var d = 0; d < 10; d++) { var g = document.createElement('span'); g.textContent = d; n.appendChild(g); }
+        s.appendChild(n);
+      } else { s.className = 'sep'; s.textContent = c; }
+      el.appendChild(s);
+    });
+    void el.offsetWidth; // il nastro parte da 0 già disegnato: così lo scorrimento si vede
+    cifreApplica(el);
+  }
+  // Prima entrata nello schermo: le cifre tornano a 0 senza scorrere e salgono al valore.
+  // Salgono quando il pannello ha finito di comparire: partendo subito scorrerebbero mentre è ancora trasparente e non si vedrebbero.
+  // Dove le cifre non scorrono («riduci movimento», .effetti-leggeri) il valore è scritto subito, senza mostrare gli zeri.
+  function cifreDaZero(el) {
+    if (el.__daZero || !el.dataset.valore) return;
+    el.__daZero = true;
+    var nastri = el.querySelectorAll('.nastro');
+    if (!nastri.length || !(parseFloat(getComputedStyle(nastri[0]).transitionDuration) > 0)) { cifreApplica(el); return; }
+    el.classList.add('ferme');
+    Array.prototype.forEach.call(nastri, function (n) { n.style.setProperty('--d', 0); });
+    void el.offsetWidth;
+    el.classList.remove('ferme');
+    dopoIngresso(el, function () { cifreApplica(el); });
+  }
+  // Chiama fai() quando le animazioni di ingresso dell'elemento e dei pannelli che lo contengono sono finite (subito se non ce ne sono).
+  function dopoIngresso(el, fai) {
+    var attese = [];
+    for (var x = el; x && x.nodeType === 1 && x.getAnimations; x = x.parentElement) {
+      x.getAnimations().forEach(function (a) {
+        var t = a.effect && a.effect.getComputedTiming ? a.effect.getComputedTiming() : null;
+        if (a.animationName && a.playState !== 'finished' && a.finished && (!t || t.iterations !== Infinity)) attese.push(a.finished);
+      });
+    }
+    if (!attese.length || !window.Promise) { fai(); return; }
+    var fatto = false, una = function () { if (!fatto) { fatto = true; fai(); } };
+    Promise.all(attese).then(una, una);
+    setTimeout(una, 1500); // rete di sicurezza: le cifre non restano mai a zero
+  }
+
   function contatore(sezione) {
     var fatto = false, gen = 0;
     function avvia() {
       fatto = true;
       var mio = ++gen, voci = [];
-      Array.prototype.forEach.call(sezione.querySelectorAll('.numero-grande, .importo-totale, .kpi dd:not(.sotto)'), function (el) {
+      Array.prototype.forEach.call(sezione.querySelectorAll('[data-cifre]'), cifreDaZero);
+      Array.prototype.forEach.call(sezione.querySelectorAll('.numero-grande:not([data-cifre]), .importo-totale, .kpi dd:not(.sotto)'), function (el) {
         var t = el.textContent, m = RE_NUM.exec(t);
         if (!m) return;
         var val = parseFloat(m[0].replace(/\./g, '').replace(',', '.'));
@@ -192,6 +281,107 @@
     return b;
   }
 
+  /* ---------- Barra filtri unica ----------
+     Avvolge il <search class="filtri"> già generato: chiusa mostra solo i filtri attivi, al clic apre il pannello con
+     TUTTI i pulsanti. Non tocca la logica: i pulsanti, i gestori e gli id restano gli stessi (vengono solo spostati). */
+  var BARRA_APERTA = {};
+  // Su telefono, a foglio filtri aperto, la pagina dietro non scorre (classe filtri-foglio su <html>). La classe è una sola per
+  // tutte le pagine: si decide guardando se c'è un foglio aperto nella pagina in vista. Si ricalcola quando si apre o chiude
+  // una barra, quando lo schermo passa la soglia e quando si cambia pagina.
+  var MQ_TEL = window.matchMedia ? window.matchMedia('(max-width: 600px)') : { matches: false };
+  function bloccaSfondo() {
+    document.documentElement.classList.toggle('filtri-foglio', MQ_TEL.matches && !!document.querySelector('.pagina:not([hidden]) .filtri-pannello:not([hidden])'));
+  }
+  if (MQ_TEL.addEventListener) MQ_TEL.addEventListener('change', bloccaSfondo);
+  function barraFiltri(el) {
+    var s = el.querySelector('search.filtri');
+    if (!s || s.dataset.barra) return;
+    s.dataset.barra = '1';
+    var id = el.id, idPann = 'filtri-pannello-' + id;
+    var pann = document.createElement('div');
+    pann.className = 'filtri-pannello'; pann.id = idPann;
+    while (s.firstChild) pann.appendChild(s.firstChild);
+    var barra = document.createElement('div');
+    barra.className = 'filtri-barra';
+    var apri = document.createElement('button');
+    apri.type = 'button'; apri.className = 'filtri-apri';
+    apri.setAttribute('aria-controls', idPann);
+    apri.innerHTML = '<span class="filtri-lbl">Filtri</span><span class="filtri-n" aria-hidden="true">0</span>' +
+      '<span class="filtri-attivi" aria-live="polite"></span><span class="filtri-freccia" aria-hidden="true"></span>';
+    var chiudi = document.createElement('button');
+    chiudi.type = 'button'; chiudi.className = 'filtri-chiudi'; chiudi.textContent = 'Fatto';
+    barra.appendChild(apri);
+    // Su telefono il pannello sale dal basso (foglio): velo scuro dietro, maniglia e titolo in cima, «Fatto» in fondo.
+    // Sono gli stessi pulsanti e gli stessi gestori della barra: qui si aggiunge solo il contorno del foglio.
+    var velo = document.createElement('div');
+    velo.className = 'filtri-velo'; velo.hidden = true; velo.setAttribute('aria-hidden', 'true');
+    var testa = document.createElement('div');
+    testa.className = 'filtri-testa';
+    testa.innerHTML = '<span class="filtri-maniglia" aria-hidden="true"></span><span class="filtri-titolo">Filtri</span>';
+    var xchiudi = document.createElement('button');
+    xchiudi.type = 'button'; xchiudi.className = 'filtri-x'; xchiudi.setAttribute('aria-label', 'Chiudi i filtri'); xchiudi.textContent = '×';
+    testa.appendChild(xchiudi);
+    s.appendChild(velo); s.appendChild(barra); s.appendChild(pann);
+    pann.insertBefore(testa, pann.firstChild);
+    pann.appendChild(chiudi);
+    var testoChip = function (b) { return (b.firstChild && b.firstChild.nodeType === 3 ? b.firstChild.nodeValue : b.textContent).trim(); };
+    function imposta(aperta) {
+      BARRA_APERTA[id] = !!aperta;
+      pann.hidden = !aperta; s.classList.toggle('aperta', !!aperta);
+      velo.hidden = !aperta;
+      if (!aperta) s.classList.remove('gia-aperta');
+      apri.setAttribute('aria-expanded', String(!!aperta));
+      bloccaSfondo();
+    }
+    velo.addEventListener('click', function () { imposta(false); apri.focus(); });
+    xchiudi.addEventListener('click', function () { imposta(false); apri.focus(); });
+    function aggiorna() {
+      var voci = [];
+      Array.prototype.forEach.call(pann.querySelectorAll('.filtro-riga'), function (riga) {
+        var nome = (riga.querySelector('.filtro-nome') || {}).textContent;
+        var cont = riga.querySelector('.chips');
+        if (!cont) return;
+        var prem = Array.prototype.filter.call(cont.querySelectorAll('.chip[aria-pressed="true"]'), function (b) {
+          if (cont.dataset.r === 'periodo') return b.dataset.preset !== 'tutto';
+          if (cont.dataset.r === 'misura') return b.dataset.misura !== 'n';
+          return true;
+        });
+        var testi = [];
+        if (cont.dataset.r === 'periodo' && !prem.length) {
+          var ii = pann.querySelectorAll('input[type="date"]');
+          if (ii.length && (ii[0].value || ii[1].value)) testi.push((ii[0].value ? 'dal ' + formatData(ii[0].value) : '') + (ii[1].value ? ' al ' + formatData(ii[1].value) : ''));
+        }
+        var coperti = [];
+        prem.forEach(function (b) { if (b.classList.contains('macro') && b.dataset.membri) { try { coperti = coperti.concat(JSON.parse(b.dataset.membri)); } catch (e) { /* macro senza membri leggibili */ } } });
+        prem.forEach(function (b) {
+          if (!b.classList.contains('macro') && b.dataset.valore != null && coperti.indexOf(b.dataset.valore) >= 0) return;
+          testi.push(testoChip(b));
+        });
+        if (testi.length) voci.push([nome, testi]);
+      });
+      var box = apri.querySelector('.filtri-attivi');
+      box.textContent = '';
+      voci.forEach(function (v) {
+        var t = document.createElement('span'); t.className = 'filtri-tag';
+        var n = document.createElement('b'); n.textContent = v[0];
+        t.appendChild(n); t.appendChild(document.createTextNode(' ' + v[1].join(', ')));
+        box.appendChild(t);
+      });
+      if (!voci.length) { var z = document.createElement('span'); z.className = 'filtri-nessuno'; z.textContent = 'nessun filtro attivo · tutti i dati'; box.appendChild(z); }
+      apri.querySelector('.filtri-n').textContent = String(voci.length);
+      s.classList.toggle('con-filtri', voci.length > 0);
+    }
+    apri.addEventListener('click', function () { imposta(pann.hidden); });
+    chiudi.addEventListener('click', function () { imposta(false); apri.focus(); });
+    s.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !pann.hidden) { imposta(false); apri.focus(); } });
+    ['click', 'input', 'change'].forEach(function (ev) { pann.addEventListener(ev, function () { requestAnimationFrame(aggiorna); }); });
+    if (window.MutationObserver) new MutationObserver(aggiorna).observe(pann, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed'] });
+    // Barra ricostruita mentre era aperta (ridisegno dei Consolidati): niente ingresso e niente nuova salita del foglio (vedi style.css).
+    if (BARRA_APERTA[id]) { s.classList.add('senza-ingresso'); s.classList.add('gia-aperta'); }
+    imposta(!!BARRA_APERTA[id]);
+    aggiorna();
+  }
+
   function intervalloPreset(id) {
     var oggi = new Date(), o = isoLocale(oggi);
     if (id === '7g') return [addGiorni(o, -6), o];
@@ -215,6 +405,24 @@
     cfg.filtri.forEach(function (f) { st.sel[f.campo] = new Set(); });
     function q(s) { return el.querySelector(s); }
 
+    // Scena centrale: la cartina è un pannello a sé, a tutta larghezza, subito sotto il totale (una per ogni blocco con mappa).
+    function scenaHtml() {
+      var s = '';
+      if (!window.ITALIA) return s;
+      cfg.blocchi.forEach(function (gr) {
+        gr.voci.forEach(function (b) {
+          if (!b.mappa) return;
+          s += '<section class="blocco scena" data-sc="' + b.campo + '"><h2>' + b.titolo + ' · clic su una regione = filtro</h2>' +
+            '<div class="mappa" data-m="' + b.campo + '"><svg class="mappa-fili" aria-hidden="true"></svg>' +
+            '<div class="mappa-etichetta" aria-hidden="true" hidden><span class="me-tipo"></span><span class="me-nome"></span>' +
+            '<b class="me-val"></b><span class="me-perc"></span></div></div>' +
+            '<p class="mappa-info" aria-live="polite"></p>' +
+            '<p class="mappa-scala" aria-hidden="true"><span>meno</span><i></i><span>più</span></p></section>';
+        });
+      });
+      return s;
+    }
+
     var h = '<h1>' + cfg.titolo + '</h1><search class="filtri" aria-label="Filtri">' +
       '<div class="filtro-riga"><span class="filtro-nome">Periodo</span><div class="chips" data-r="periodo" role="group" aria-label="Periodo"></div>' +
       '<div class="date"><label for="' + cfg.id + '-da">Dal</label><input type="date" id="' + cfg.id + '-da">' +
@@ -228,26 +436,26 @@
     h += '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="azzera">Azzera filtri</button>' +
       '<span class="nota">Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte. Clic su una barra dei grafici o su una regione della cartina = filtro.' +
       (cfg.importo ? ' Grafici, classifiche e percentuali seguono la misura scelta.' : '') + '</span></div></search>' +
+      '<div class="sala' + (window.ITALIA && cfg.blocchi.some(function (g) { return g.voci.some(function (b) { return b.mappa; }); }) ? '' : ' sala-piana') + '">' +
       '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande" data-r="totale">–</p>' +
       '<p class="importo-totale" data-r="importo" hidden></p><p class="periodo" data-r="periodo-txt">dal – al –</p>' +
       '<p class="selezione" data-r="selezione" aria-live="polite"></p><p class="delta pari" data-r="delta"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
-      '<section class="blocco"><div class="blocco-testa"><h2 data-r="tit-and"></h2><div class="chips" data-r="gran" role="group" aria-label="Raggruppa per"></div></div>' +
+      scenaHtml() +
+      '<section class="blocco andamento"><div class="blocco-testa"><h2 data-r="tit-and"></h2><div class="chips" data-r="gran" role="group" aria-label="Raggruppa per"></div></div>' +
       '<div class="grafico alto"><canvas data-r="graf-giorno" role="img" aria-label="Grafico: andamento nel tempo"></canvas></div></section>';
     cfg.blocchi.forEach(function (gruppo) {
       if (gruppo.titolo) h += '<h2 class="titolo-gruppo">' + gruppo.titolo + '</h2>';
       h += '<div class="tre">';
       gruppo.voci.forEach(function (b) {
         h += '<section class="blocco" data-b="' + b.campo + '"><h2>' + b.titolo + '</h2>' +
-          (b.mappa && window.ITALIA ? '<div class="mappa" data-m="' + b.campo + '"></div><p class="mappa-info" aria-live="polite"></p>' +
-            '<p class="mappa-scala" aria-hidden="true"><span>meno</span><i></i><span>più</span></p>' : '') +
           (b.grafico === false ? '' : '<div class="grafico"><canvas role="img" aria-label="Grafico per ' + b.titolo + '"></canvas></div>') +
           '<table><thead><tr><th scope="col">' + b.titolo + '</th><th scope="col" class="num">' + cfg.colN + '</th><th scope="col" class="num">%</th>' +
           (cfg.importo ? '<th scope="col" class="num eur">Importo</th>' : '') + '</tr></thead><tbody></tbody></table></section>';
       });
       h += '</div>';
     });
-    h += '<p class="piede">' + cfg.piede + '</p>';
-    el.innerHTML = h;
+    h += '</div><p class="piede">' + cfg.piede + '</p>';
+    el.innerHTML = h; barraFiltri(el);
 
     var inDa = $(cfg.id + '-da'), inA = $(cfg.id + '-a');
     var conta = contatore(q('.totale'));
@@ -296,7 +504,9 @@
 
     // Cartina dell'Italia: ogni regione è colorata in base al suo valore; il clic la usa come filtro.
     function creaMappa(b) {
-      var box = q('[data-m="' + b.campo + '"]'), info = box.nextElementSibling, NS = 'http://www.w3.org/2000/svg', base = '';
+      var box = q('[data-m="' + b.campo + '"]'), info = box.parentNode.querySelector('.mappa-info'), NS = 'http://www.w3.org/2000/svg', base = '';
+      var fili = box.querySelector('.mappa-fili'), lab = box.querySelector('.mappa-etichetta');
+      var inEv = null, totMappa = 0;   // inEv: regione sotto il puntatore/focus (serve all'etichetta quando nessuna è scelta)
       var svg = document.createElementNS(NS, 'svg');
       svg.setAttribute('viewBox', window.ITALIA.vb); svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', 'Cartina delle regioni');
       var forme = window.ITALIA.regioni.map(function (r) {
@@ -305,12 +515,61 @@
         function scegli() { if (f.dato) alterna(b.campo, f.dato.chiave); }
         p.addEventListener('click', scegli);
         p.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); scegli(); } });
-        ['mouseenter', 'focus'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = f.testo; info.classList.add('viva'); }); });
-        ['mouseleave', 'blur'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = base; info.classList.remove('viva'); }); });
+        ['mouseenter', 'focus', 'pointerdown'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = f.testo; info.classList.add('viva'); inEv = f; etichetta_(); }); });
+        document.addEventListener('pointerdown', function (e) { if (e.pointerType !== 'mouse' && !svg.contains(e.target)) { info.textContent = base; info.classList.remove('viva'); inEv = null; etichetta_(); } });
+        ['mouseleave', 'blur'].forEach(function (ev) { p.addEventListener(ev, function () { info.textContent = base; info.classList.remove('viva'); inEv = null; etichetta_(); }); });
         svg.appendChild(p);
         return f;
       });
       box.appendChild(svg);
+
+      // Etichetta collegata: nome e valore della regione (o delle regioni) scelta, unita alla cartina da una linea.
+      // Una regione scelta → la sua etichetta. Più regioni scelte → un'unica etichetta con il totale e una linea per regione.
+      // Nessuna scelta → la regione sotto il puntatore/focus, altrimenti la regione leader (etichetta tratteggiata).
+      // Il macro filtro Sicilia accende uffici, non regioni: la cartina si ricalcola sui loro dati e l'etichetta guida segue la regione in testa.
+      function centro(f) {
+        var bb = f.el.getBBox(), ctm = svg.getScreenCTM(), r = box.getBoundingClientRect();
+        if (!ctm) return null;
+        var pt = svg.createSVGPoint(); pt.x = bb.x + bb.width / 2; pt.y = bb.y + bb.height / 2;
+        var s = pt.matrixTransform(ctm);
+        return { x: s.x - r.left, y: s.y - r.top };
+      }
+      function etichetta_() {
+        if (!lab) return;
+        var scelte = forme.filter(function (f) { return f.dato && st.sel[b.campo].has(f.dato.chiave); }), modo = 'scelta';
+        if (!scelte.length) {
+          var vivo = inEv && inEv.dato ? inEv : null, guida = null;
+          if (!vivo) forme.forEach(function (f) { if (f.dato && (!guida || valore(f.dato) > valore(guida.dato))) guida = f; });
+          scelte = vivo ? [vivo] : (guida ? [guida] : []); modo = vivo ? 'vivo' : 'guida';
+        }
+        var W = box.clientWidth, H = box.clientHeight;
+        if (!scelte.length || !W || !H) { lab.hidden = true; fili.textContent = ''; return; }
+        var somma = scelte.reduce(function (s, f) { return s + valore(f.dato); }, 0);
+        lab.hidden = false;
+        lab.className = 'mappa-etichetta ' + modo;
+        lab.querySelector('.me-tipo').textContent = modo === 'guida' ? 'Regione leader' : (modo === 'vivo' ? 'Regione' : (scelte.length > 1 ? 'Regioni scelte' : 'Regione scelta'));
+        lab.querySelector('.me-nome').textContent = scelte.length > 1 ? scelte.length + ' regioni' : scelte[0].nome;
+        lab.querySelector('.me-val').textContent = etichetta(somma);
+        lab.querySelector('.me-perc').textContent = perc(somma, totMappa) + ' del totale';
+        var cs = scelte.map(centro).filter(Boolean);
+        if (!cs.length) return;
+        var cx = cs.reduce(function (s, c) { return s + c.x; }, 0) / cs.length, cy = cs.reduce(function (s, c) { return s + c.y; }, 0) / cs.length;
+        // lato dell'etichetta: dalla parte in cui cade la regione, così la linea non attraversa la cartina
+        var destra = cx >= W / 2, w = lab.offsetWidth, hh = lab.offsetHeight, marg = Math.max(6, W * 0.02);
+        var top = Math.max(6, Math.min(H - hh - 6, cy - hh / 2));
+        lab.style.top = top + 'px'; lab.style.left = (destra ? W - w - marg : marg) + 'px';
+        var ax = destra ? W - w - marg : marg + w, ay = top + hh / 2;
+        fili.setAttribute('viewBox', '0 0 ' + W + ' ' + H); fili.setAttribute('width', W); fili.setAttribute('height', H);
+        fili.textContent = '';
+        cs.forEach(function (c) {
+          var l = document.createElementNS(NS, 'path');
+          l.setAttribute('d', 'M' + ax.toFixed(1) + ' ' + ay.toFixed(1) + 'L' + c.x.toFixed(1) + ' ' + c.y.toFixed(1));
+          var d = document.createElementNS(NS, 'circle');
+          d.setAttribute('cx', c.x.toFixed(1)); d.setAttribute('cy', c.y.toFixed(1)); d.setAttribute('r', 3.5);
+          fili.appendChild(l); fili.appendChild(d);
+        });
+      }
+      if (window.ResizeObserver) new ResizeObserver(function () { etichetta_(); }).observe(box);
       return {
         aggiorna: function (dati, totM) {
           var idx = {}, max = 0, nd = null, fuori = 0;
@@ -331,6 +590,7 @@
           base = 'Clicca una regione per filtrare.' + (nd ? ' Senza regione: ' + etichetta(valore(nd)) + '.' : '') +
             (fuori ? ' Non sulla cartina: ' + etichetta(fuori) + '.' : '');
           info.textContent = base; info.classList.remove('viva');
+          totMappa = totM; etichetta_();
         }
       };
     }
@@ -432,14 +692,22 @@
         }
       }
       if (!senzaGrafico) q('[data-r="tit-and"]').textContent = cfg.titoloGiorno.replace('{g}', st.gran);
+      // Andamento a istogramma (richiesta del titolare: colonne, non curva): stessa serie, per giorno, settimana o mese.
       if (!senzaGrafico) disegna('giorno', q('[data-r="graf-giorno"]'), {
         type: 'bar',
-        data: { labels: labels.map(nomeSecchio), datasets: [{ data: valori, backgroundColor: sfum(COLORE, false), borderRadius: st.gran === 'giorno' ? 2 : 5, barPercentage: 1, categoryPercentage: st.gran === 'giorno' ? 0.9 : 0.78 }] },
+        data: {
+          labels: labels.map(nomeSecchio),
+          datasets: [{
+            data: valori, backgroundColor: sfum(COLORE, false), borderRadius: st.gran === 'giorno' ? 2 : 5, barPercentage: 1, categoryPercentage: st.gran === 'giorno' ? 0.9 : 0.78
+          }]
+        },
         options: Object.assign({}, baseOpt, {
+          interaction: { mode: 'index', intersect: false },
+          layout: { padding: { top: 8, right: 8 } },
           plugins: { legend: { display: false }, tooltip: { callbacks: { title: function (c) { return titoloSecchio(labels[c[0].dataIndex]); }, label: function (c) { return etichetta(c.parsed.y); } } } },
           scales: {
             x: { ticks: { maxTicksLimit: 12, maxRotation: 0 }, grid: { display: false } },
-            y: { beginAtZero: true, ticks: { precision: 0, callback: tick } }
+            y: { beginAtZero: true, ticks: { precision: 0, callback: tick }, grid: { color: 'rgba(255, 255, 255, .05)' }, border: { display: false } }
           }
         })
       });
@@ -453,7 +721,7 @@
       var tot = righe.length;
       var totEur = righe.reduce(function (s, r) { return s + (r.importo || 0); }, 0);
       var totM = st.misura === 'eur' ? totEur : tot;
-      q('[data-r="totale"]').textContent = fmt(tot);
+      cifreScrivi(q('[data-r="totale"]'), fmt(tot));
       if (cfg.importo) {
         var pi = q('[data-r="importo"]');
         pi.hidden = false;
@@ -559,6 +827,23 @@
       Array.prototype.forEach.call(cont.children, function (b) { b.setAttribute('aria-pressed', String(b.dataset[attr] === val)); });
     }
 
+    // Meccanismo comune delle spiegazioni al tocco: tocco o Invio sul tasto «i» apre; secondo tocco, tocco fuori o Esc chiude.
+    var spiegAperta = null;
+    function chiudiSpiegazione() {
+      if (!spiegAperta) return;
+      spiegAperta.b.classList.remove('tip-aperta'); spiegAperta.i.setAttribute('aria-expanded', 'false'); spiegAperta = null;
+    }
+    function spiegazione(b, inf) {
+      var era = spiegAperta && spiegAperta.b === b;
+      chiudiSpiegazione();
+      if (era) return;
+      var r = b.getBoundingClientRect();
+      b.style.setProperty('--tip-off', Math.max(0, r.left - 8) + 'px');
+      b.classList.add('tip-aperta'); inf.setAttribute('aria-expanded', 'true'); spiegAperta = { b: b, i: inf };
+    }
+    document.addEventListener('pointerdown', function (e) { if (spiegAperta && !e.target.closest('.chip-info')) chiudiSpiegazione(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') chiudiSpiegazione(); });
+
     function rigaChips(campo, voci, macro) {
       var cont = q('[data-f="' + campo + '"]');
       (macro || []).forEach(function (m) {
@@ -575,6 +860,12 @@
           sincronizza(campo); applica();
         });
         cont.appendChild(b);
+        // Equivalente al tocco del suggerimento: tasto «i» accanto al pulsante (il tocco sul pulsante resta il filtro).
+        var inf = document.createElement('button');
+        inf.type = 'button'; inf.className = 'chip-info'; inf.textContent = 'i';
+        inf.setAttribute('aria-label', 'Che cosa comprende ' + m.nome); inf.setAttribute('aria-expanded', 'false');
+        inf.addEventListener('click', function (e) { e.stopPropagation(); spiegazione(b, inf); });
+        cont.appendChild(inf);
       });
       voci.forEach(function (v, i) {
         var b = chip(v.chiave, v.n);
@@ -836,7 +1127,7 @@
       'Uscite = compenso segnalatore (colonna Z) più compenso venditore (colonna AJ) più contributi del segnalatore (colonna AA, in viola: costo che non va in tasca al commerciale); le celle vuote o in errore (#N/D) sono ignorate. Margine = gettone imponibile meno uscite. ' +
       'Gli ordini «incassati, da pagare alle persone» hanno il margine ancora in errore nel file: le loro uscite già scritte sono contate, il margine resta fuori dai totali finché il file non lo calcola. ' +
       'In pagina non ci sono nomi di clienti né codici ordine.</p>';
-    el.innerHTML = h;
+    el.innerHTML = h; barraFiltri(el);
     var conta = contatore(q('.totale'));
 
     // Clic su un mese del grafico = stesso effetto del pulsante del filtro Periodo.
@@ -999,7 +1290,7 @@
     function applica() {
       conta.ferma();
       var righe = filtra(), t = riepilogo(righe);
-      q('[data-r="totale"]').textContent = fmt(t.n);
+      cifreScrivi(q('[data-r="totale"]'), fmt(t.n));
       q('[data-r="importo"]').textContent = 'ordini · venduto ' + euro(t.venduto) + ' IVA inclusa';
       var firme = righe.filter(function (r) { return r.dataFirma; }).map(function (r) { return r.dataFirma; }).sort();
       var mesi = righe.filter(function (r) { return /^\d{4}-\d{2}$/.test(r.mese || ''); }).map(function (r) { return r.mese; }).sort();
@@ -1106,6 +1397,7 @@
   /* ---------- Pagina CONTRATTI CONSOLIDATI: quattro dati macro sui contratti firmati ---------- */
   // Lo stato di ogni contratto è calcolato da estrai_vendite.ps1 (colonna «DA CONSIDERARE CONSOLIDATO» + esito installazione).
   var STATI_CONS = [['ko', 'Certi in KO'], ['pagato', 'Certi in OK e incassati'], ['daIncassare', 'Certi in OK da incassare'], ['lavorazione', 'In lavorazione']];
+  // Scenari sulla lavorazione, scelta del titolare: 5% (predefinito), 8%, 10%. Elenco unico per Contratti consolidati e KPI Sales (vedi INTEGRATION.md).
   var SCENARI_CONS = [5, 8, 10]; // quota della lavorazione che si stima pagata a S.E. srl
   var CONS = { vendite: null, pagamenti: null, scenario: 5, sel: new Set() }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
   function creaConsolidati(righeTutte, pag) {
@@ -1172,7 +1464,7 @@
       'Certi in OK e incassati = colonna «Da considerare consolidato» uguale a INCASSATO. ' +
       'Certi in OK da incassare = DA PAGARE DA PROCESSO oppure CONSOLIDATO (certo anche se non ancora installato). ' +
       'In lavorazione = tutti gli altri: NON CONSOLIDATO o cella vuota senza KO. Le quattro voci sommate danno il totale dei contratti firmati. ' + notaProv + '</p>';
-    el.innerHTML = h;
+    el.innerHTML = h; barraFiltri(el);
     // Pulsanti dei venditori, dal più presente al meno presente, con il numero di contratti firmati.
     var box = el.querySelector('[data-f="consulente"]'), conteggi = {};
     righeTutte.forEach(function (r) { var k = nomeVend(r); conteggi[k] = (conteggi[k] || 0) + 1; });
@@ -1289,11 +1581,11 @@
       '<button type="button" class="chip" data-sez="mkt" aria-pressed="false">KPI MKT</button></div></div>' +
 
       /* ----- SALES ----- */
-      '<div class="sez-kpi" data-area="sales">' +
+      '<div class="sez-kpi sala sala-piana" data-area="sales">' +
       '<section class="totale"><div class="totale-num"><h2>Tasso KO sui contratti chiusi</h2>' +
       '<p class="numero-grande" data-r="s-tot"></p><p class="importo-totale" data-r="s-sotto"></p>' +
       '<div class="filtro-riga scenario"><span class="filtro-nome">Lavorazione pagata al</span><div class="chips" data-r="s-scen" role="group" aria-label="Scenario sulla lavorazione">' +
-      [5, 8, 10].map(function (p) { return '<button type="button" class="chip" data-scenario="' + p + '">' + p + '%</button>'; }).join('') +
+      SCENARI_CONS.map(function (p) { return '<button type="button" class="chip" data-scenario="' + p + '">' + p + '%</button>'; }).join('') +
       '</div></div></div><dl class="kpi macro" data-r="s-kpi"></dl></section>' +
       '<section class="blocco"><h2>Firme per mese e tasso KO sui chiusi</h2>' +
       '<div class="grafico alto"><canvas data-r="graf-sales" role="img" aria-label="Grafico: contratti firmati per mese divisi per stato, con il tasso KO sui chiusi"></canvas></div>' +
@@ -1309,7 +1601,7 @@
       '</div>' +
 
       /* ----- MKT ----- */
-      '<div class="sez-kpi" data-area="mkt" hidden>' +
+      '<div class="sez-kpi sala sala-piana" data-area="mkt" hidden>' +
       '<section class="totale"><div class="totale-num"><h2>Contratti firmati ogni 100 lead</h2>' +
       '<p class="numero-grande" data-r="m-tot"></p><p class="importo-totale" data-r="m-sotto"></p></div><dl class="kpi macro" data-r="m-kpi"></dl></section>' +
       '<section class="blocco"><h2>Lead e firme per mese</h2>' +
@@ -1524,8 +1816,11 @@
     if (!$('pag-' + id)) id = 'lead';
     paginaAttiva = id;
     Array.prototype.forEach.call(document.querySelectorAll('.pagina'), function (el) { el.hidden = el.id !== 'pag-' + id; });
+    bloccaSfondo(); // un foglio filtri rimasto aperto su un'altra pagina non deve bloccare lo scorrimento di questa
     Array.prototype.forEach.call(document.querySelectorAll('.scheda'), function (b) {
       b.setAttribute('aria-pressed', String(b.dataset.pagina === id));
+      // la riga delle schede scorre di lato sugli schermi stretti: la scheda aperta resta sempre in vista
+      if (b.dataset.pagina === id && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'center' });
     });
     if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
     mostraAggiornamento();
