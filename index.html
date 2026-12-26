@@ -5,7 +5,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard Extracommodity</title>
-  <link rel="stylesheet" href="assets/style.css?v=20261226182335">
+  <link rel="icon" type="image/svg+xml" href="assets/logo-me.svg">
+  <link rel="stylesheet" href="assets/style.css?v=20261226220041">
 </head>
 <body class="bloccata">
   <a class="skip-link" href="#contenuto">Vai al contenuto</a>
@@ -14,6 +15,7 @@
   <form id="blocco" class="accesso" hidden>
     <p class="marchio">Extracommodity</p>
     <h1>Dashboard riservata</h1>
+    <img class="logo-me" src="assets/logo-me.svg" alt="Marche Energia, logo ME" width="54" height="30">
     <label for="blocco-pw">Password</label>
     <input type="password" id="blocco-pw" autocomplete="current-password" required>
     <button type="submit" class="chip" aria-pressed="true">Entra</button>
@@ -21,7 +23,10 @@
   </form>
 
   <header class="testata">
-    <p class="marchio">Extracommodity</p>
+    <div class="marca">
+      <p class="marchio">Extracommodity</p>
+      <img class="logo-me" src="assets/logo-me.svg" alt="Marche Energia, logo ME" width="54" height="30">
+    </div>
     <nav class="schede" aria-label="Pagine della dashboard">
       <button type="button" class="scheda" data-pagina="lead" aria-pressed="true">Lead generate</button>
       <button type="button" class="scheda" data-pagina="kpi" aria-pressed="false">KPI Sales e MKT</button>
@@ -44,7 +49,7 @@
   </main>
 
   <script src="lib/chart.umd.js"></script>
-  <script src="assets/italia.js?v=20261226182335"></script>
-  <script src="assets/sblocca.js?v=20261226182335"></script>
+  <script src="assets/italia.js?v=20261226220041"></script>
+  <script src="assets/sblocca.js?v=20261226220041"></script>
 </body>
 </html>
