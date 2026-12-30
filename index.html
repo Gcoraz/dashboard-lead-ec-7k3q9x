@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Dashboard Extracommodity</title>
   <link rel="icon" type="image/svg+xml" href="assets/logo-me.svg">
-  <link rel="stylesheet" href="assets/style.css?v=20261229132506">
+  <link rel="stylesheet" href="assets/style.css?v=20261230101041">
 </head>
 <body class="bloccata">
   <a class="skip-link" href="#contenuto">Vai al contenuto</a>
@@ -28,7 +28,8 @@
       <img class="logo-me" src="assets/logo-me.svg" alt="Marche Energia, logo ME" width="54" height="30">
     </div>
     <nav class="schede" aria-label="Pagine della dashboard">
-      <button type="button" class="scheda" data-pagina="lead" aria-pressed="true">Lead generate</button>
+      <button type="button" class="scheda" data-pagina="sintesi" aria-pressed="true">Sintesi</button>
+      <button type="button" class="scheda" data-pagina="lead" aria-pressed="false">Lead generate</button>
       <button type="button" class="scheda" data-pagina="kpi" aria-pressed="false">KPI Sales e MKT</button>
       <button type="button" class="scheda" data-pagina="firmati" aria-pressed="false">Contratti firmati</button>
       <button type="button" class="scheda" data-pagina="consolidati" aria-pressed="false">Contratti consolidati</button>
@@ -36,12 +37,14 @@
     </nav>
     <p class="aggiornamento" id="aggiornamento"></p>
   </header>
+  <p id="dati-vecchi" class="dati-vecchi" role="alert" hidden></p>
 
   <main id="contenuto" tabindex="-1">
     <p id="avviso" class="avviso" role="alert" hidden></p>
 
     <!-- Le pagine sono costruite da assets/app.js: collegate ai dati (lead, firmati) o scheletri in attesa. -->
-    <div class="pagina" id="pag-lead"></div>
+    <div class="pagina" id="pag-sintesi"></div>
+    <div class="pagina" id="pag-lead" hidden></div>
     <div class="pagina" id="pag-firmati" hidden></div>
     <div class="pagina" id="pag-consolidati" hidden></div>
     <div class="pagina" id="pag-pagamenti" hidden></div>
@@ -49,7 +52,7 @@
   </main>
 
   <script src="lib/chart.umd.js"></script>
-  <script src="assets/italia.js?v=20261229132506"></script>
-  <script src="assets/sblocca.js?v=20261229132506"></script>
+  <script src="assets/italia.js?v=20261230101041"></script>
+  <script src="assets/sblocca.js?v=20261230101041"></script>
 </body>
 </html>
