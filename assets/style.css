@@ -612,3 +612,40 @@ tr.riga-totale td { font-weight: 700; border-top: 2px solid var(--tasto-bordo); 
   .schede { gap: .45rem; padding-left: 2px; }
   .scheda { font-size: .7rem; padding: .55rem .7rem; }
 }
+
+/* Filtri condivisi attivi ma non applicabili alla scheda: chip spenti, tratteggiati, con il motivo */
+.filtri-spenti { display: flex; flex-wrap: wrap; gap: .4rem; margin: .5rem 0 0; }
+.filtri-spenti:empty { display: none; }
+.filtri-tag.spento { opacity: .75; border-style: dashed; color: var(--tenue); cursor: default; }
+
+/* ===== Sintesi: cinque tappe della filiera (lead → firmati → consolidati → incassato → margine) ===== */
+.sint-filtri { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .5rem; }
+.tappe { display: grid; grid-template-columns: 1fr; gap: var(--spazio); align-items: stretch; }
+.tappa { display: flex; flex-direction: column; gap: .45rem; padding: 1.1rem 1.2rem; }
+.tappa h2 { display: flex; align-items: center; gap: .6rem; margin: 0; }
+.tappa-n {
+  display: inline-grid; place-items: center; min-width: 1.5rem; height: 1.5rem; font: 700 .75rem var(--f-cifre);
+  color: var(--accento); border: 1px solid rgba(184, 245, 60, .4); background: rgba(184, 245, 60, .07);
+}
+.tappa .numero-grande { font-size: clamp(2.1rem, 3.1vw, 2.9rem); }
+.tappa .numero-grande:not([data-cifre]) { font-size: clamp(1.6rem, 2.4vw, 2.2rem); }
+.tappa-sub { margin: 0; font-size: .82rem; color: var(--tenue); overflow-wrap: anywhere; }
+.tappa .delta { margin: .2rem 0 0; overflow-wrap: anywhere; }
+.tappa-nota { margin: 0; padding-left: .6rem; border-left: 2px dashed var(--tasto-bordo); font-size: .76rem; color: var(--tenue); }
+.tappa-apri { align-self: flex-start; margin-top: auto; }
+@media (min-width: 640px) { .tappe { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1000px) {
+  .tappe { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tappa-margine { grid-column: span 2; }
+}
+@media (max-width: 480px) { .tappa .numero-grande { font-size: clamp(2rem, 10vw, 2.5rem); } .tappa .numero-grande:not([data-cifre]) { font-size: 1.7rem; } }
+
+/* ===== Avviso dati vecchi (unico uso del rosso) ===== */
+.dati-vecchi {
+  margin: 0; padding: .55rem var(--margine); display: flex; flex-wrap: wrap; gap: .2rem .7rem; align-items: baseline;
+  background: #2a0b0e; color: #fecaca; border-top: 1px solid #ef4444; border-bottom: 1px solid #ef4444;
+  border-left: 4px solid #ef4444; font: .74rem/1.4 var(--f-cifre);
+}
+.dati-vecchi[hidden] { display: none; }
+.dati-vecchi b { color: #fff; background: #dc2626; padding: .05rem .5rem; letter-spacing: .08em; text-transform: uppercase; font-size: .68rem; }
+@media (max-width: 480px) { .dati-vecchi { font-size: .68rem; padding: .45rem .8rem; } }
