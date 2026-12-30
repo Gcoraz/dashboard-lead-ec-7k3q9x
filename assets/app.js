@@ -2274,9 +2274,127 @@
       griglia.appendChild(p);
     });
     el.appendChild(griglia);
+    el.appendChild(fasciaVendibilita());
     el.appendChild(nodo('p', 'piede', 'Lead = righe del foglio LEAD. Firmati = contratti del foglio VENDITE per data di firma, IVA inclusa. Consolidati = certi in OK (incassati più da incassare), esclusi KO e lavorazione. ' +
       'Incassato = gettone IVA esclusa incassato da S.E. srl; margine = gettone meno uscite, solo sugli ordini con margine definito. Regole e calcoli sono quelli delle singole schede. Nessun nome di cliente.'));
     cifre.forEach(function (c) { cifreScrivi(c.el, c.testo); cifreDaZero(c.el); });
+  }
+
+  /* ---------- Fascia «Vendibilità oggi» (Sintesi) ----------
+     Fotografia di oggi dal file dati-dashboard/vendibilita-data.js: non usa filtri né periodo, non conta lead o contratti.
+     Non entra in AGGIORNAMENTI: l'avviso dati vecchi resta quello dei tre file di lavoro. */
+  var VEND = { stato: 'attesa', dati: null };
+  var VEND_CLASSI = [
+    { id: 'tutto', nome: 'Fotovoltaico e clima/caldaie', vende: 'fotovoltaico e clima/caldaie' },
+    { id: 'fv', nome: 'Solo fotovoltaico', vende: 'solo fotovoltaico' },
+    { id: 'clima', nome: 'Solo clima/caldaie', vende: 'solo clima/caldaie', facoltativa: true },
+    { id: 'no', nome: 'Non vendibile', vende: 'non vendibile' }
+  ];
+  function vendValido(d) {
+    if (!d || !Array.isArray(d.righe) || !d.righe.length || !/^\d{4}-\d{2}-\d{2}/.test(d.ultimoAggiornamento || '')) return false;
+    if (d.totaleRighe != null && d.totaleRighe !== d.righe.length) return false;
+    var visti = {};
+    return d.righe.every(function (r) {
+      var k = r && typeof r.regione === 'string' ? normReg(r.regione) : '';
+      if (!k || visti[k] || typeof r.fotovoltaico !== 'boolean' || typeof r.climaCaldaie !== 'boolean') return false;
+      visti[k] = true; return true;
+    });
+  }
+  function vendLeggi(d) {
+    var ok = false;
+    try { ok = vendValido(d); } catch (e) { ok = false; }
+    VEND.stato = ok ? 'ok' : 'no'; VEND.dati = ok ? d : null;
+    if (paginaAttiva === 'sintesi') disegnaSintesi();
+  }
+  function vendCarica() {
+    if (window.VENDIBILITA_DATA) { vendLeggi(window.VENDIBILITA_DATA); return; }
+    if (location.protocol.indexOf('http') === 0) {
+      fetch('dati-dashboard/vendibilita.json').then(function (r) { if (!r.ok) throw new Error('assente'); return r.json(); })
+        .then(vendLeggi).catch(function () { vendLeggi(null); });
+    } else vendLeggi(null);
+  }
+  function fasciaVendibilita() {
+    var NS = 'http://www.w3.org/2000/svg';
+    function nodo(tag, cls, testo) { var n = document.createElement(tag); if (cls) n.className = cls; if (testo != null) n.textContent = testo; return n; }
+    var sec = nodo('section', 'blocco vend'); sec.setAttribute('aria-labelledby', 'vend-titolo');
+    var h = nodo('h2', null, 'Vendibilità oggi'); h.id = 'vend-titolo'; sec.appendChild(h);
+    if (VEND.stato === 'attesa') { sec.appendChild(nodo('p', 'attesa', 'Lettura della vendibilità in corso…')); return sec; }
+    if (VEND.stato !== 'ok') { sec.appendChild(nodo('p', 'attesa vend-nd', 'Vendibilità non disponibile')); return sec; }
+    var righe = VEND.dati.righe, per = {}, conta = {};
+    righe.forEach(function (r) {
+      var c = r.fotovoltaico && r.climaCaldaie ? 'tutto' : r.fotovoltaico ? 'fv' : r.climaCaldaie ? 'clima' : 'no';
+      per[normReg(r.regione)] = { classe: c, nome: r.regione };
+      (conta[c] = conta[c] || []).push(r.regione);
+    });
+    sec.appendChild(nodo('p', 'vend-sotto', 'Situazione al ' + formatData(VEND.dati.ultimoAggiornamento.slice(0, 10)) + ' · non dipende dal periodo scelto'));
+    var corpo = nodo('div', 'vend-corpo'), box = nodo('div', 'vend-mappa');
+    if (window.ITALIA) {
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', window.ITALIA.vb); svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', 'Cartina della vendibilità per regione');
+      var defs = document.createElementNS(NS, 'defs'), pat = document.createElementNS(NS, 'pattern');
+      pat.setAttribute('id', 'vend-tratti'); pat.setAttribute('width', 5); pat.setAttribute('height', 5); pat.setAttribute('patternUnits', 'userSpaceOnUse'); pat.setAttribute('patternTransform', 'rotate(45)');
+      var fondo = document.createElementNS(NS, 'rect'); fondo.setAttribute('width', 5); fondo.setAttribute('height', 5); fondo.setAttribute('class', 'vend-tratti-fondo');
+      var lin = document.createElementNS(NS, 'line'); lin.setAttribute('x1', 0); lin.setAttribute('y1', 0); lin.setAttribute('x2', 0); lin.setAttribute('y2', 5); lin.setAttribute('class', 'vend-tratti-linea');
+      pat.appendChild(fondo); pat.appendChild(lin); defs.appendChild(pat); svg.appendChild(defs);
+      // Riquadro con nome e cosa si vende: al passaggio, al tocco e al fuoco da tastiera (la legenda dà lo stesso dato senza mouse)
+      var tip = nodo('div', 'vend-tip'), tTipo = nodo('span', 'vend-tip-tipo', 'Regione'), tNome = nodo('b', 'vend-tip-nome'), tVende = nodo('span', 'vend-tip-vende');
+      tip.setAttribute('aria-hidden', 'true'); tip.hidden = true;
+      tip.appendChild(tTipo); tip.appendChild(tNome); tip.appendChild(tVende);
+      var corrente = null;
+      function chiudiTip() { tip.hidden = true; if (corrente) { corrente.classList.remove('attiva'); corrente = null; } }
+      function apriTip(p, nome, cl) {
+        if (corrente && corrente !== p) corrente.classList.remove('attiva');
+        corrente = p; p.classList.add('attiva');
+        tNome.textContent = nome;
+        tVende.textContent = !cl ? 'Dato non presente' : cl.id === 'no' ? 'Non vendibile' : 'Si vende: ' + cl.vende.replace('solo ', '');
+        tVende.className = 'vend-tip-vende vc-' + (cl ? cl.id : 'nd');
+        tip.hidden = false;
+        var b = box.getBoundingClientRect(), rr = p.getBoundingClientRect(), w = tip.offsetWidth, hh = tip.offsetHeight;
+        var x = Math.max(0, Math.min(rr.left - b.left + rr.width / 2 - w / 2, b.width - w));
+        var y = rr.top - b.top - hh - 8; if (y < 0) y = rr.bottom - b.top + 8;
+        tip.style.left = x + 'px'; tip.style.top = y + 'px';
+      }
+      VEND.chiudi = chiudiTip;
+      if (!VEND.doc) {
+        VEND.doc = true;
+        document.addEventListener('click', function (e) { if (VEND.chiudi && !(e.target.closest && e.target.closest('.vend-mappa'))) VEND.chiudi(); });
+        document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && VEND.chiudi) VEND.chiudi(); });
+      }
+      window.ITALIA.regioni.forEach(function (r) {
+        var d = per[normReg(r.n)], p = document.createElementNS(NS, 'path'), cl = null;
+        p.setAttribute('d', r.d); p.setAttribute('data-regione', r.n);
+        if (d) {
+          cl = VEND_CLASSI.filter(function (x) { return x.id === d.classe; })[0];
+          p.setAttribute('class', 'vc-' + d.classe); p.setAttribute('data-classe', d.classe);
+          p.setAttribute('role', 'img'); p.setAttribute('aria-label', r.n + ': ' + cl.vende);
+        } else { p.setAttribute('class', 'vc-nd'); p.setAttribute('role', 'img'); p.setAttribute('aria-label', r.n + ': dato non presente'); }
+        p.setAttribute('tabindex', '0');
+        p.addEventListener('mouseenter', function () { apriTip(p, r.n, cl); });
+        p.addEventListener('mouseleave', function () { if (document.activeElement !== p) chiudiTip(); });
+        p.addEventListener('focus', function () { apriTip(p, r.n, cl); });
+        p.addEventListener('blur', chiudiTip);
+        p.addEventListener('click', function () { apriTip(p, r.n, cl); });
+        svg.appendChild(p);
+      });
+      box.appendChild(svg); box.appendChild(tip);
+    }
+    corpo.appendChild(box);
+    var leg = nodo('ul', 'vend-legenda');
+    VEND_CLASSI.forEach(function (c) {
+      var nomi = (conta[c.id] || []).slice().sort(function (a, b) { return a.localeCompare(b, 'it'); });
+      if (c.facoltativa && !nomi.length) return;
+      var li = nodo('li', 'vend-classe'); li.setAttribute('data-classe', c.id);
+      var t = nodo('p', 'vend-classe-testa');
+      t.appendChild(nodo('i', 'vend-campione vc-' + c.id));
+      t.appendChild(nodo('span', 'vend-classe-nome', c.nome));
+      t.appendChild(nodo('b', 'vend-classe-n', fmt(nomi.length) + (nomi.length === 1 ? ' regione' : ' regioni')));
+      li.appendChild(t);
+      li.appendChild(nodo('p', 'vend-classe-elenco', nomi.length ? nomi.join(', ') : '–'));
+      leg.appendChild(li);
+    });
+    corpo.appendChild(leg);
+    sec.appendChild(corpo);
+    return sec;
   }
 
   function mostraPagina(id) {
@@ -2344,6 +2462,7 @@
   carica('lead', 'LEAD_DATA', 'lead.json', function (d) { collega('lead', d, 'data'); KPI.lead = d; collegaKpi(); aggiornaSintesi(); }, true);
   carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); KPI.vendite = d; collegaKpi(); aggiornaSintesi(); }, false);
   carica('pagamenti', 'PAGAMENTI_DATA', 'pagamenti.json', collegaPagamenti, false);
+  vendCarica();
   window.Dash = { pagine: PAGINE, categoriaProdotto: categoriaProdotto };
   window.LeadDash = { dati: window.LEAD_DATA, categoriaProdotto: categoriaProdotto };
 })();
