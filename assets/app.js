@@ -8,9 +8,123 @@
   var CHIP_VISIBILI = 8;  // pulsanti mostrati prima di «Mostra tutti»
   var PAGINE = {};        // pagine collegate ai dati
   var AGGIORNAMENTI = {}; // id pagina -> data/ora dell'ultimo aggiornamento dei suoi dati
-  var paginaAttiva = 'lead';
+  var paginaAttiva = 'sintesi'; // scheda di apertura
 
   function $(id) { return document.getElementById(id); }
+
+  /* ---------- Filtri condivisi tra le schede ----------
+     Periodo, prodotto (categoria), ufficio (gruppo) e regione vivono in un solo stato: cambiando scheda restano.
+     Gli insiemi in sel non si riassegnano mai (le schede tengono il riferimento): si svuotano con clear(). */
+  var FSTATO = { preset: 'tutto', da: '', a: '', sel: { categoria: new Set(), gruppo: new Set(), regione: new Set() } };
+  var FILTRI_NOMI = { periodo: 'Periodo', categoria: 'Prodotto', gruppo: 'Ufficio', regione: 'Regione' };
+  var PRESET_NOMI = { '7g': 'Ultimi 7 giorni', '30g': 'Ultimi 30 giorni', mese: 'Questo mese', mesescorso: 'Mese scorso' };
+  function firmaFiltri() {
+    return JSON.stringify([FSTATO.preset, FSTATO.da, FSTATO.a].concat(['categoria', 'gruppo', 'regione'].map(function (k) { return Array.from(FSTATO.sel[k]).sort(); })));
+  }
+  firmaFiltri.vuota = JSON.stringify(['tutto', '', '', [], [], []]);
+  function azzeraFiltri() {
+    FSTATO.preset = 'tutto'; FSTATO.da = ''; FSTATO.a = '';
+    Object.keys(FSTATO.sel).forEach(function (k) { FSTATO.sel[k].clear(); });
+  }
+  // Per ogni scheda e ogni filtro: il campo dei dati che la scheda usa, oppure null + il motivo per cui il filtro non vale lì.
+  // Un filtro con campo null non si applica mai ai dati della scheda: se è attivo la scheda lo mostra spento (vedi mostraNonApplicati).
+  var MOTIVO_DA_COLLEGARE = 'la scheda non legge ancora questo filtro';
+  function nonAppl(motivo) { return { campo: null, motivo: motivo }; }
+  var FILTRI_PER_SCHEDA = {
+    // Sintesi: tutti e quattro i filtri valgono almeno su lead, firmati e consolidati; sulle tappe incassato e margine ufficio e regione
+    // mancano nel file e il periodo vale per mese di fattura: la scheda lo dice dentro ogni pannello (vedi creaSintesi).
+    sintesi: { periodo: { campo: 'data' }, categoria: { campo: 'categoria' }, gruppo: { campo: 'gruppo' }, regione: { campo: 'regione' } },
+    lead: { periodo: { campo: 'data' }, categoria: { campo: 'categoria' }, gruppo: { campo: 'gruppo' }, regione: { campo: 'regione' } },
+    firmati: { periodo: { campo: 'dataFirma' }, categoria: { campo: 'categoria' }, gruppo: { campo: 'gruppo' }, regione: { campo: 'regione' } },
+    consolidati: { periodo: { campo: 'data' }, categoria: { campo: 'categoria' }, gruppo: { campo: 'gruppo' }, regione: { campo: 'regione' } },
+    pagamenti: {
+      periodo: { campo: 'mese' }, categoria: { campo: 'categoria' }, // periodo condiviso = mesi di fattura toccati dalle date
+      gruppo: nonAppl("il file degli incassi non indica l'ufficio"), regione: nonAppl('il file degli incassi non indica la regione')
+    },
+    // KPI: lead (data del lead) e contratti firmati (data di firma) hanno tutti e quattro i campi; la quota media del gettone resta su tutti gli ordini.
+    kpi: { periodo: { campo: 'data' }, categoria: { campo: 'categoria' }, gruppo: { campo: 'gruppo' }, regione: { campo: 'regione' } }
+  };
+  function testoFiltro(k) {
+    if (k !== 'periodo') return Array.from(FSTATO.sel[k]).join(', ');
+    if (FSTATO.preset !== 'tutto' && FSTATO.preset !== 'personalizzato') return PRESET_NOMI[FSTATO.preset] || FSTATO.preset;
+    return (FSTATO.da ? 'dal ' + formatData(FSTATO.da) : '') + (FSTATO.a ? ' al ' + formatData(FSTATO.a) : '');
+  }
+  // Filtri attivi che la scheda non può applicare: chip spenti accanto alla barra, con il motivo; mai come filtro funzionante.
+  function mostraNonApplicati(id) {
+    var el = $('pag-' + id), reg = FILTRI_PER_SCHEDA[id];
+    if (!el || !reg) return;
+    var box = el.querySelector('.filtri-spenti');
+    if (!box) {
+      box = document.createElement('div'); box.className = 'filtri-spenti'; box.setAttribute('aria-live', 'polite');
+      var barra = el.querySelector('.filtri-barra'), h1 = el.querySelector('h1');
+      if (barra) barra.parentNode.insertBefore(box, barra.nextSibling); else if (h1) h1.parentNode.insertBefore(box, h1.nextSibling); else el.appendChild(box);
+    }
+    box.textContent = '';
+    Object.keys(FILTRI_NOMI).forEach(function (k) {
+      var t = testoFiltro(k);
+      if (!t || reg[k].campo) return;
+      var s = document.createElement('span'); s.className = 'filtri-tag spento';
+      var n = document.createElement('b'); n.textContent = FILTRI_NOMI[k];
+      s.appendChild(n); s.appendChild(document.createTextNode(' ' + t + ' · non applicato a questa scheda: ' + reg[k].motivo));
+      box.appendChild(s);
+    });
+  }
+
+  /* ---------- Scheda e filtri nel link ----------
+     Formato (nel frammento, quindi vale anche da file://): #<scheda>?periodo=<preset>&da=<aaaa-mm-gg>&a=<aaaa-mm-gg>&prodotto=<v>&ufficio=<v>&regione=<v>
+     I valori multipli ripetono il parametro. Si scrive con replaceState (nessun ricaricamento, nessuna voce in più nella cronologia). */
+  var LINK_CAMPI = { prodotto: 'categoria', ufficio: 'gruppo', regione: 'regione' };
+  var PRESET_OK = /^(tutto|7g|30g|mese|mesescorso|personalizzato|\d{4})$/, DATA_OK = /^\d{4}-\d\d-\d\d$/;
+  function scriviLink() {
+    var p = new URLSearchParams();
+    if (FSTATO.preset !== 'tutto') p.set('periodo', FSTATO.preset);
+    if (FSTATO.da) p.set('da', FSTATO.da);
+    if (FSTATO.a) p.set('a', FSTATO.a);
+    Object.keys(LINK_CAMPI).forEach(function (n) { Array.from(FSTATO.sel[LINK_CAMPI[n]]).sort().forEach(function (v) { p.append(n, v); }); });
+    var s = p.toString(), h = '#' + paginaAttiva + (s ? '?' + s : '');
+    if (location.hash !== h) history.replaceState(null, '', h);
+  }
+  function leggiLink() {
+    var h = location.hash.slice(1), i = h.indexOf('?');
+    return { scheda: i < 0 ? h : h.slice(0, i), p: new URLSearchParams(i < 0 ? '' : h.slice(i + 1)) };
+  }
+  // Porta i parametri del link nello stato condiviso; ciò che non è valido si scarta e si segnala in #avviso.
+  function applicaLink(p) {
+    var scarti = [], per = p.get('periodo'), da = p.get('da'), a = p.get('a');
+    azzeraFiltri();
+    if (per) { if (PRESET_OK.test(per)) FSTATO.preset = per; else scarti.push('Periodo «' + per + '»'); }
+    if (da) { if (DATA_OK.test(da)) FSTATO.da = da; else scarti.push('Dal «' + da + '»'); }
+    if (a) { if (DATA_OK.test(a)) FSTATO.a = a; else scarti.push('Al «' + a + '»'); }
+    if (FSTATO.preset === 'tutto' && (FSTATO.da || FSTATO.a)) FSTATO.preset = 'personalizzato';
+    if (!FSTATO.da && !FSTATO.a && FSTATO.preset !== 'tutto' && FSTATO.preset !== 'personalizzato') { var ip = intervalloPreset(FSTATO.preset); FSTATO.da = ip[0]; FSTATO.a = ip[1]; } // link con solo il nome del periodo: le date si ricavano come al clic sul tasto
+    Object.keys(LINK_CAMPI).forEach(function (n) {
+      p.getAll(n).forEach(function (v) {
+        if (n === 'prodotto' && CATEGORIE.indexOf(v) < 0) scarti.push('Prodotto «' + v + '»'); else FSTATO.sel[LINK_CAMPI[n]].add(v);
+      });
+    });
+    segnalaScarti(scarti);
+  }
+  function segnalaScarti(scarti) {
+    if (scarti.length) errore('Il link conteneva filtri non più presenti nei dati, ignorati: ' + scarti.join(', ') + '.');
+  }
+  // Uffici, regioni e anni si controllano quando i dati sono arrivati: un valore sparito dai file viene tolto.
+  function validaLink() {
+    var fonti = [KPI.lead, KPI.vendite].filter(Boolean).map(function (d) { return d.righe; }), scarti = [];
+    if (!fonti.length) return;
+    ['gruppo', 'regione'].forEach(function (k) {
+      var ok = new Set();
+      fonti.forEach(function (rr) { rr.forEach(function (r) { ok.add(r[k]); }); });
+      Array.from(FSTATO.sel[k]).forEach(function (v) { if (!ok.has(v)) { FSTATO.sel[k].delete(v); scarti.push(FILTRI_NOMI[k] + ' «' + v + '»'); } });
+    });
+    if (/^\d{4}$/.test(FSTATO.preset) && !fonti.some(function (rr) { return rr.some(function (r) { return r.data && r.data.slice(0, 4) === FSTATO.preset; }); })) {
+      scarti.push('Periodo «' + FSTATO.preset + '»'); FSTATO.preset = 'tutto'; FSTATO.da = ''; FSTATO.a = '';
+    }
+    segnalaScarti(scarti);
+    if (scarti.length && PAGINE[paginaAttiva]) PAGINE[paginaAttiva].mostrata();
+    scriviLink();
+  }
+  // Ogni clic o modifica può aver cambiato un filtro: il link si riallinea dopo che i gestori hanno agito.
+  ['click', 'change', 'input'].forEach(function (ev) { document.addEventListener(ev, function () { setTimeout(scriviLink, 50); }); });
 
   // Livello degli effetti: su dispositivi lenti o con risparmio dati si spengono aloni e sfocature (classe su <html>, vedi style.css).
   (function () {
@@ -395,14 +509,14 @@
   /* ---------- Pagina collegata ai dati (motore comune a LEAD e CONTRATTI FIRMATI) ---------- */
   function creaPagina(cfg, righeTutte) {
     var el = $('pag-' + cfg.id);
-    var st = { preset: 'tutto', misura: 'n', gran: 'giorno', sel: {} };
-    var charts = {}, mappe = {};
+    var st = { misura: 'n', gran: 'giorno', sel: {} }; // periodo e filtri condivisi: FSTATO
+    var charts = {}, mappe = {}, mia = null;
     // Andamento: su periodi lunghi (oltre 180 giorni) si parte dalle barre per settimana.
     (function () {
       var d = righeTutte.filter(function (r) { return r.data; }).map(function (r) { return r.data; }).sort();
       if (d.length && (new Date(d[d.length - 1]) - new Date(d[0])) / 86400000 > 180) st.gran = 'settimana';
     })();
-    cfg.filtri.forEach(function (f) { st.sel[f.campo] = new Set(); });
+    cfg.filtri.forEach(function (f) { st.sel[f.campo] = FSTATO.sel[f.campo] || new Set(); });
     function q(s) { return el.querySelector(s); }
 
     // Scena centrale: la cartina è un pannello a sé, a tutta larghezza, subito sotto il totale (una per ogni blocco con mappa).
@@ -458,6 +572,7 @@
     el.innerHTML = h; barraFiltri(el);
 
     var inDa = $(cfg.id + '-da'), inA = $(cfg.id + '-a');
+    inDa.value = FSTATO.da; inA.value = FSTATO.a;
     var conta = contatore(q('.totale'));
 
     // Clic su una barra o su una regione della cartina = stesso effetto del pulsante del filtro.
@@ -749,7 +864,7 @@
       var dl = q('[data-r="kpi"]');
       dl.textContent = '';
       // Confronto con il periodo precedente (con un periodo scelto); senza periodo: ultimi 30 giorni contro i 30 prima.
-      var pd = q('[data-r="delta"]'), pp = periodoPrecedente(inDa.value, inA.value, st.preset), kp = null;
+      var pd = q('[data-r="delta"]'), pp = periodoPrecedente(inDa.value, inA.value, FSTATO.preset), kp = null;
       if (pp) {
         var prec = contestoPrec(filtra(pp.da, pp.a), ctx);
         kp = cfg.kpi(prec);
@@ -816,6 +931,7 @@
     }
 
     function applica() {
+      mia = firmaFiltri();
       var sel = filtra();
       render(sel);
       q('[data-r="selezione"]').textContent = sel.length === righeTutte.length
@@ -903,17 +1019,18 @@
         var b = chip(p[1]);
         b.dataset.preset = p[0];
         b.addEventListener('click', function () {
-          st.preset = p[0];
+          FSTATO.preset = p[0];
           var i = intervalloPreset(p[0]);
-          inDa.value = i[0]; inA.value = i[1];
-          segna(cp, 'preset', st.preset); applica();
+          inDa.value = i[0]; inA.value = i[1]; FSTATO.da = i[0]; FSTATO.a = i[1];
+          segna(cp, 'preset', FSTATO.preset); applica();
         });
         cp.appendChild(b);
       });
     [inDa, inA].forEach(function (inp) {
       inp.addEventListener('change', function () {
-        st.preset = (inDa.value || inA.value) ? 'personalizzato' : 'tutto';
-        segna(cp, 'preset', st.preset); applica();
+        FSTATO.da = inDa.value; FSTATO.a = inA.value;
+        FSTATO.preset = (inDa.value || inA.value) ? 'personalizzato' : 'tutto';
+        segna(cp, 'preset', FSTATO.preset); applica();
       });
     });
     // Filtri per voce
@@ -939,19 +1056,31 @@
       segna(cm, 'misura', st.misura);
     }
     q('[data-r="azzera"]').addEventListener('click', function () {
-      st.preset = 'tutto';
-      cfg.filtri.forEach(function (f) { st.sel[f.campo].clear(); });
+      azzeraFiltri();
+      cfg.filtri.forEach(function (f) { st.sel[f.campo].clear(); }); // anche i filtri propri della scheda (consulente)
       inDa.value = ''; inA.value = '';
       Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore], .chip.macro'), function (b) { b.setAttribute('aria-pressed', 'false'); });
-      segna(cp, 'preset', st.preset); applica();
+      segna(cp, 'preset', FSTATO.preset); applica();
     });
-    segna(cp, 'preset', st.preset);
+    // Filtri cambiati in un'altra scheda: pulsanti, date e dati si riallineano allo stato condiviso.
+    function ripristina() {
+      inDa.value = FSTATO.da; inA.value = FSTATO.a;
+      cfg.filtri.forEach(function (f) { sincronizza(f.campo); });
+      segna(cp, 'preset', FSTATO.preset); applica();
+      el.querySelector('.filtri-pannello').dispatchEvent(new Event('change')); // la barra rilegge i filtri attivi
+    }
+    cfg.filtri.forEach(function (f) { sincronizza(f.campo); });
+    segna(cp, 'preset', FSTATO.preset);
     applica();
 
     return {
       stato: st, applica: applica, righe: righeTutte,
       // I grafici disegnati mentre la pagina era nascosta vanno ridimensionati.
-      mostrata: function () { Object.keys(charts).forEach(function (k) { charts[k].resize(); }); }
+      mostrata: function () {
+        if (mia !== firmaFiltri()) ripristina();
+        Object.keys(charts).forEach(function (k) { charts[k].resize(); });
+        mostraNonApplicati(cfg.id);
+      }
     };
   }
 
@@ -1083,15 +1212,15 @@
   function creaPagamenti(righeTutte) {
     var el = $('pag-pagamenti');
     var FILTRI = [
-      { campo: 'mese', nome: 'Periodo', etichetta: meseTxt, perChiave: true },
+      { campo: 'mese', nome: 'Mese fattura', etichetta: meseTxt, perChiave: true },
       { campo: 'categoria', nome: 'Prodotto' },
       { campo: 'area', nome: 'Area' },
       { campo: 'segnalatore', nome: 'Segnalatore' },
       { campo: 'venditore', nome: 'Venditore' },
       { campo: 'stato', nome: 'Stato' }
     ];
-    var sel = {}, charts = {};
-    FILTRI.forEach(function (f) { sel[f.campo] = new Set(); });
+    var sel = {}, charts = {}, mia = null;
+    FILTRI.forEach(function (f) { sel[f.campo] = FSTATO.sel[f.campo] || new Set(); }); // «Prodotto» è il filtro condiviso
     function q(s) { return el.querySelector(s); }
     function tabella(nome, colonne) {
       return '<div class="scorri"><table data-t="' + nome + '"><thead><tr>' + colonne.map(function (c) {
@@ -1100,12 +1229,15 @@
     }
     var COL_SINTESI = [['Ordini', 'num'], ['Venduto IVA incl.', 'num eur'], ['Incassato S.E.', 'num eur'], ['Uscite', 'num eur'], ['di cui contributi', 'num eur contributi'], ['Margine', 'num eur'], ['Incassato da definire', 'num eur']];
 
-    var h = '<h1>Incassi e pagamenti</h1><search class="filtri" aria-label="Filtri">';
+    var h = '<h1>Incassi e pagamenti</h1><search class="filtri" aria-label="Filtri">' +
+      '<div class="filtro-riga"><span class="filtro-nome">Periodo · mese di fattura</span><div class="chips" data-r="periodo" role="group" aria-label="Periodo, riferito al mese di fattura"></div>' +
+      '<div class="date"><label for="pagamenti-da">Dal</label><input type="date" id="pagamenti-da">' +
+      '<label for="pagamenti-a">Al</label><input type="date" id="pagamenti-a"></div></div>';
     FILTRI.forEach(function (f) {
       h += '<div class="filtro-riga"><span class="filtro-nome">' + f.nome + '</span><div class="chips" data-f="' + f.campo + '" role="group" aria-label="' + f.nome + '"></div></div>';
     });
     h += '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="azzera">Azzera filtri</button>' +
-      '<span class="nota">Periodo = mese dell\'invito a fatturare. Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte.</span></div></search>' +
+      '<span class="nota">Periodo = mesi di fattura toccati dalle date (il file non ha il giorno dell\'incasso). Ufficio e regione non sono nel file degli incassi: qui non si applicano. Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte.</span></div></search>' +
       '<section class="totale"><div class="totale-num"><h2>Totale complessivo</h2><p class="numero-grande" data-r="totale">–</p>' +
       '<p class="importo-totale" data-r="importo"></p><p class="periodo" data-r="periodo-txt">dal – al –</p>' +
       '<p class="selezione" data-r="selezione" aria-live="polite"></p></div><dl class="kpi" data-r="kpi"></dl></section>' +
@@ -1277,7 +1409,13 @@
 
     // mese (facoltativo): sostituisce il filtro Periodo con quel solo mese, per il confronto con il mese precedente.
     function filtra(mese) {
+      var per = mese ? null : sintPeriodo(); // periodo condiviso: mesi di fattura da «dal» ad «al»
       return righeTutte.filter(function (r) {
+        if (per && (per.da || per.a)) {
+          if (!/^\d{4}-\d{2}$/.test(r.mese || '')) return false;
+          if (per.da && r.mese < per.da.slice(0, 7)) return false;
+          if (per.a && r.mese > per.a.slice(0, 7)) return false;
+        }
         for (var i = 0; i < FILTRI.length; i++) {
           var set = sel[FILTRI[i].campo];
           if (mese && FILTRI[i].campo === 'mese') { if (r.mese !== mese) return false; continue; }
@@ -1288,6 +1426,7 @@
     }
 
     function applica() {
+      mia = firmaFiltri();
       conta.ferma();
       var righe = filtra(), t = riepilogo(righe);
       cifreScrivi(q('[data-r="totale"]'), fmt(t.n));
@@ -1340,6 +1479,7 @@
       voci.forEach(function (v) {
         var b = chip(f.etichetta ? f.etichetta(v.chiave) : v.chiave, v.n);
         b.dataset.valore = v.chiave;
+        b.setAttribute('aria-pressed', String(sel[f.campo].has(v.chiave)));
         b.addEventListener('click', function () {
           var set = sel[f.campo];
           if (set.has(v.chiave)) set.delete(v.chiave); else set.add(v.chiave);
@@ -1349,13 +1489,51 @@
         cont.appendChild(b);
       });
     });
+    // Periodo condiviso (stessi pulsanti delle altre schede): qui vale sul mese di fattura.
+    var cp = q('[data-r="periodo"]'), inDa = $('pagamenti-da'), inA = $('pagamenti-a');
+    function sincronizzaPeriodo() {
+      inDa.value = FSTATO.da; inA.value = FSTATO.a;
+      Array.prototype.forEach.call(cp.querySelectorAll('[data-preset]'), function (b) { b.setAttribute('aria-pressed', String(FSTATO.preset === b.dataset.preset)); });
+    }
+    var anni = Array.from(new Set(righeTutte.filter(function (r) { return /^\d{4}-/.test(r.mese || ''); }).map(function (r) { return r.mese.slice(0, 4); }))).sort();
+    [['tutto', 'Tutto'], ['7g', 'Ultimi 7 giorni'], ['30g', 'Ultimi 30 giorni'], ['mese', 'Questo mese'], ['mesescorso', 'Mese scorso']]
+      .concat(anni.map(function (a) { return [a, a]; })).forEach(function (p) {
+        var b = chip(p[1]);
+        b.dataset.preset = p[0];
+        b.addEventListener('click', function () {
+          var i = intervalloPreset(p[0]);
+          FSTATO.preset = p[0]; FSTATO.da = i[0]; FSTATO.a = i[1];
+          sincronizzaPeriodo(); applica();
+        });
+        cp.appendChild(b);
+      });
+    [inDa, inA].forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        FSTATO.da = inDa.value; FSTATO.a = inA.value;
+        FSTATO.preset = (inDa.value || inA.value) ? 'personalizzato' : 'tutto';
+        sincronizzaPeriodo(); applica();
+      });
+    });
+    sincronizzaPeriodo();
     q('[data-r="azzera"]').addEventListener('click', function () {
+      azzeraFiltri(); // anche ufficio e regione condivisi: qui compaiono solo come chip spenti
       FILTRI.forEach(function (f) { sel[f.campo].clear(); });
       Array.prototype.forEach.call(el.querySelectorAll('.chip[data-valore]'), function (b) { b.setAttribute('aria-pressed', 'false'); });
-      applica();
+      sincronizzaPeriodo(); applica(); mostraNonApplicati('pagamenti');
     });
     applica();
-    return { righe: righeTutte, applica: applica, riepilogo: riepilogo, mostrata: function () { Object.keys(charts).forEach(function (k) { charts[k].resize(); }); } };
+    return {
+      righe: righeTutte, applica: applica, riepilogo: riepilogo,
+      mostrata: function () {
+        if (mia !== firmaFiltri()) { // periodo o «Prodotto» cambiati in un'altra scheda
+          sincronizzaPeriodo();
+          Array.prototype.forEach.call(el.querySelectorAll('[data-f="categoria"] .chip[data-valore]'), function (b) { b.setAttribute('aria-pressed', String(sel.categoria.has(b.dataset.valore))); });
+          applica();
+        }
+        Object.keys(charts).forEach(function (k) { charts[k].resize(); });
+        mostraNonApplicati('pagamenti');
+      }
+    };
   }
 
   // Accordo: queste persone non hanno compensi diretti sulle vendite, quindi il loro compenso non e' mai "da definire": e' zero.
@@ -1392,6 +1570,7 @@
     if (paginaAttiva === 'pagamenti') { mostraAggiornamento(); PAGINE.pagamenti.mostrata(); }
     CONS.pagamenti = dati.righe; collegaConsolidati(); // seconda riga dei consolidati: provvigioni S.E. srl
     collegaKpi(); // il gettone atteso dei KPI usa la quota media del gettone sul venduto
+    aggiornaSintesi();
   }
 
   /* ---------- Pagina CONTRATTI CONSOLIDATI: quattro dati macro sui contratti firmati ---------- */
@@ -1400,17 +1579,101 @@
   // Scenari sulla lavorazione, scelta del titolare: 5% (predefinito), 8%, 10%. Elenco unico per Contratti consolidati e KPI Sales (vedi INTEGRATION.md).
   var SCENARI_CONS = [5, 8, 10]; // quota della lavorazione che si stima pagata a S.E. srl
   var CONS = { vendite: null, pagamenti: null, scenario: 5, sel: new Set() }; // i due file arrivano separati: la pagina si ridisegna quando arriva ciascuno
+  // Barra filtri condivisa (periodo, prodotto, ufficio, regione): html + collegamento allo stato FSTATO.
+  // prefisso = id dei campi data (prefisso-da / prefisso-a); ridisegna(foco) ricostruisce la scheda sullo stato nuovo.
+  function htmlFiltriCondivisi(prefisso) {
+    return '<div class="filtro-riga"><span class="filtro-nome">Periodo</span><div class="chips" data-r="periodo" role="group" aria-label="Periodo"></div>' +
+      '<div class="date"><label for="' + prefisso + '-da">Dal</label><input type="date" id="' + prefisso + '-da">' +
+      '<label for="' + prefisso + '-a">Al</label><input type="date" id="' + prefisso + '-a"></div></div>' +
+      ['categoria', 'gruppo', 'regione'].map(function (k) {
+        return '<div class="filtro-riga"><span class="filtro-nome">' + FILTRI_NOMI[k] + '</span><div class="chips" data-f="' + k + '" role="group" aria-label="' + FILTRI_NOMI[k] + '"></div></div>';
+      }).join('');
+  }
+  function collegaFiltriCondivisi(el, righeTutte, ridisegna, prefisso) {
+    var cp = el.querySelector('[data-r="periodo"]'), inDa = $(prefisso + '-da'), inA = $(prefisso + '-a');
+    inDa.value = FSTATO.da; inA.value = FSTATO.a;
+    var anni = Array.from(new Set(righeTutte.filter(function (r) { return r.data; }).map(function (r) { return r.data.slice(0, 4); }))).sort();
+    [['tutto', 'Tutto'], ['7g', 'Ultimi 7 giorni'], ['30g', 'Ultimi 30 giorni'], ['mese', 'Questo mese'], ['mesescorso', 'Mese scorso']]
+      .concat(anni.map(function (a) { return [a, a]; })).forEach(function (p) {
+        var b = chip(p[1]);
+        b.dataset.preset = p[0]; b.setAttribute('aria-pressed', String(FSTATO.preset === p[0]));
+        b.addEventListener('click', function () {
+          var i = intervalloPreset(p[0]);
+          FSTATO.preset = p[0]; FSTATO.da = i[0]; FSTATO.a = i[1];
+          ridisegna('[data-preset="' + p[0] + '"]');
+        });
+        cp.appendChild(b);
+      });
+    [inDa, inA].forEach(function (inp) {
+      inp.addEventListener('change', function () {
+        FSTATO.da = inDa.value; FSTATO.a = inA.value;
+        FSTATO.preset = (inDa.value || inA.value) ? 'personalizzato' : 'tutto';
+        ridisegna('#' + inp.id);
+      });
+    });
+    ['categoria', 'gruppo', 'regione'].forEach(function (k) {
+      var cont = el.querySelector('[data-f="' + k + '"]'), set = FSTATO.sel[k], voci = aggrega(righeTutte, k, 'n');
+      if (k === 'categoria') voci = CATEGORIE.map(function (c) { var t = voci.filter(function (d) { return d.chiave === c; })[0]; return { chiave: c, n: t ? t.n : 0 }; });
+      if (k === 'gruppo') MACRO_UFFICI.forEach(function (m) {
+        var pres = m.voci.filter(function (c) { return voci.some(function (v) { return v.chiave === c; }); });
+        var b = chip(m.nome, voci.reduce(function (t, v) { return pres.indexOf(v.chiave) >= 0 ? t + v.n : t; }, 0));
+        b.classList.add('macro'); b.dataset.membri = JSON.stringify(pres);
+        b.dataset.tip = 'Comprende: ' + m.voci.join(', ');
+        b.setAttribute('aria-label', m.nome + '. Comprende: ' + m.voci.join(', '));
+        b.setAttribute('aria-pressed', String(pres.length > 0 && pres.every(function (v) { return set.has(v); })));
+        b.addEventListener('click', function () {
+          var tutti = pres.length > 0 && pres.every(function (v) { return set.has(v); });
+          pres.forEach(function (v) { if (tutti) set.delete(v); else set.add(v); });
+          ridisegna('[data-f="gruppo"] .chip.macro');
+        });
+        cont.appendChild(b);
+      });
+      var aperta = false;
+      voci.forEach(function (v, i) {
+        var b = chip(v.chiave, v.n);
+        b.dataset.valore = v.chiave; b.setAttribute('aria-pressed', String(set.has(v.chiave)));
+        if (i >= CHIP_VISIBILI) { b.classList.add('extra'); if (set.has(v.chiave)) aperta = true; }
+        b.addEventListener('click', function () {
+          if (set.has(v.chiave)) set.delete(v.chiave); else set.add(v.chiave);
+          ridisegna('[data-f="' + k + '"] .chip[data-valore="' + v.chiave.replace(/["\\]/g, '\\$&') + '"]');
+        });
+        cont.appendChild(b);
+      });
+      if (voci.length > CHIP_VISIBILI) {
+        var piu = chip('Mostra tutti (' + voci.length + ')');
+        piu.classList.add('altro'); piu.removeAttribute('aria-pressed');
+        piu.setAttribute('aria-expanded', String(aperta));
+        if (aperta) { cont.classList.add('aperta'); piu.firstChild.nodeValue = 'Mostra meno'; }
+        piu.addEventListener('click', function () {
+          var a = cont.classList.toggle('aperta');
+          piu.setAttribute('aria-expanded', String(a));
+          piu.firstChild.nodeValue = a ? 'Mostra meno' : 'Mostra tutti (' + voci.length + ')';
+        });
+        cont.appendChild(piu);
+      }
+    });
+  }
   function creaConsolidati(righeTutte, pag) {
     // Filtro Venditore (colonna consulente del foglio VENDITE): a ogni clic la pagina si ridisegna sui soli contratti dei venditori scelti.
     var el = $('pag-consolidati'), NESSUNO = 'Non indicato';
     function nomeVend(r) { return r.consulente || NESSUNO; }
-    var righe = CONS.sel.size ? righeTutte.filter(function (r) { return CONS.sel.has(nomeVend(r)); }) : righeTutte;
-    if (!righe.length) { CONS.sel.clear(); righe = righeTutte; } // venditore scelto non più presente nei dati
+    if (CONS.sel.size && !righeTutte.some(function (r) { return CONS.sel.has(nomeVend(r)); })) CONS.sel.clear(); // venditore non piu' presente nei dati
+    // Filtri condivisi (periodo = data di firma, prodotto, ufficio, regione) e poi il venditore: si combinano.
+    var per = sintPeriodo(), mia = firmaFiltri();
+    var righeF = sintSel(righeTutte, per.da, per.a, false);
+    var righe = CONS.sel.size ? righeF.filter(function (r) { return CONS.sel.has(nomeVend(r)); }) : righeF;
+    var attivi = CONS.sel.size || mia !== firmaFiltri.vuota;
     var tot = righe.length, totEur = som(righe, 'importo');
     var h = '<h1>Contratti consolidati</h1><search class="filtri" aria-label="Filtri">' +
+      '<div class="filtro-riga"><span class="filtro-nome">Periodo</span><div class="chips" data-r="periodo" role="group" aria-label="Periodo"></div>' +
+      '<div class="date"><label for="consolidati-da">Dal</label><input type="date" id="consolidati-da">' +
+      '<label for="consolidati-a">Al</label><input type="date" id="consolidati-a"></div></div>' +
+      ['categoria', 'gruppo', 'regione'].map(function (k) {
+        return '<div class="filtro-riga"><span class="filtro-nome">' + FILTRI_NOMI[k] + '</span><div class="chips" data-f="' + k + '" role="group" aria-label="' + FILTRI_NOMI[k] + '"></div></div>';
+      }).join('') +
       '<div class="filtro-riga"><span class="filtro-nome">Venditore</span><div class="chips" data-f="consulente" role="group" aria-label="Venditore"></div></div>' +
-      '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="cons-azzera"' + (CONS.sel.size ? '' : ' disabled') + '>Azzera filtri</button>' +
-      '<span class="nota">Più pulsanti attivi = somma dei venditori. Nessun pulsante attivo = tutti.</span></div></search>' +
+      '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="cons-azzera"' + (attivi ? '' : ' disabled') + '>Azzera filtri</button>' +
+      '<span class="nota">Più pulsanti attivi nella stessa riga = somma delle voci. Nessun pulsante attivo = tutte. I filtri valgono su tutte le schede.</span></div></search>' +
       '<section class="totale"><div class="totale-num"><h2>Contratti firmati</h2>' +
       '<p class="numero-grande">' + fmt(tot) + '</p><p class="importo-totale">contratti firmati · ' + euro(totEur) + ' IVA inclusa</p>' +
       '<p class="selezione" data-r="cons-sel" aria-live="polite"></p></div><dl class="kpi macro">';
@@ -1473,21 +1736,22 @@
       b.dataset.valore = k; b.setAttribute('aria-pressed', String(CONS.sel.has(k)));
       box.appendChild(b);
     });
-    el.querySelector('[data-r="cons-sel"]').textContent = CONS.sel.size
-      ? 'Venditore: ' + Array.from(CONS.sel).join(', ') + ' · ' + fmt(tot) + ' contratti su ' + fmt(righeTutte.length)
+    el.querySelector('[data-r="cons-sel"]').textContent = attivi
+      ? (CONS.sel.size ? 'Venditore: ' + Array.from(CONS.sel).join(', ') + ' · ' : '') + fmt(tot) + ' contratti su ' + fmt(righeTutte.length) + ' (filtri attivi)'
       : 'tutti i venditori, nessun filtro attivo';
-    function ridisegna(indice) {
+    function ridisegna(foco) { // la pagina si ricostruisce sullo stato condiviso; il fuoco torna sul comando appena usato
       PAGINE.consolidati = creaConsolidati(righeTutte, pag);
-      var c = el.querySelectorAll('[data-f="consulente"] .chip')[indice]; // il fuoco resta sul pulsante appena premuto
+      var c = foco && el.querySelector(foco);
       if (c) c.focus();
     }
     box.addEventListener('click', function (e) {
       var b = e.target.closest('[data-valore]');
       if (!b) return;
       if (CONS.sel.has(b.dataset.valore)) CONS.sel.delete(b.dataset.valore); else CONS.sel.add(b.dataset.valore);
-      ridisegna(Array.prototype.indexOf.call(box.children, b));
+      ridisegna('[data-f="consulente"] .chip:nth-child(' + (Array.prototype.indexOf.call(box.children, b) + 1) + ')');
     });
-    el.querySelector('[data-r="cons-azzera"]').addEventListener('click', function () { CONS.sel.clear(); ridisegna(0); });
+    el.querySelector('[data-r="cons-azzera"]').addEventListener('click', function () { CONS.sel.clear(); azzeraFiltri(); ridisegna(); });
+    collegaFiltriCondivisi(el, righeTutte, ridisegna, 'consolidati');
     contatore(el.querySelector('.totale'));
     if (previsione) {
       previsione();
@@ -1496,7 +1760,11 @@
         if (b) { CONS.scenario = +b.dataset.scenario; previsione(); }
       });
     }
-    return { righe: righeTutte, mostrata: function () {} };
+    mostraNonApplicati('consolidati');
+    return { righe: righeTutte, mostrata: function () {
+      if (mia !== firmaFiltri()) { PAGINE.consolidati = creaConsolidati(righeTutte, pag); PAGINE.consolidati.mostrata(); return; } // filtri cambiati in un'altra scheda
+      mostraNonApplicati('consolidati');
+    } };
   }
   function collegaConsolidati(dati) {
     // Dati estratti prima dell'arrivo della colonna: la pagina resta in attesa.
@@ -1541,8 +1809,11 @@
     return s * qGett;
   }
 
-  function creaKpi(lead, vend) {
+  function creaKpi(leadTutte, vendTutte) {
     var el = $('pag-kpi'), oggi = isoLocale(new Date()), charts = {};
+    // Filtri condivisi: lead per data del lead, contratti per data di firma; poi tutti gli indicatori calcolati sulle righe filtrate.
+    var per = sintPeriodo(), mia = firmaFiltri(), attivi = mia !== firmaFiltri.vuota;
+    var lead = sintSel(leadTutte, per.da, per.a, false), vend = sintSel(vendTutte, per.da, per.a, false);
     var pag = CONS.pagamenti;
     var qGett = pag && pag.length && som(pag, 'venduto') ? som(pag, 'gettone') / som(pag, 'venduto') : null;
     function q(s) { return el.querySelector(s); }
@@ -1575,7 +1846,10 @@
     var mesiL = raggruppa(lead, function (r) { return r.data ? r.data.slice(0, 7) : null; });
     function get(m, k) { return m.get(k) || []; }
 
-    var h = '<h1>KPI Sales e MKT</h1>' +
+    var h = '<h1>KPI Sales e MKT</h1><search class="filtri" aria-label="Filtri">' + htmlFiltriCondivisi('kpi') +
+      '<div class="filtro-riga filtro-azioni"><span class="filtro-nome"></span><button type="button" class="azzera" data-r="kpi-azzera"' + (attivi ? '' : ' disabled') + '>Azzera filtri</button>' +
+      '<span class="nota">' + (attivi ? fmt(lead.length) + ' lead su ' + fmt(leadTutte.length) + ' e ' + fmt(vend.length) + ' contratti firmati su ' + fmt(vendTutte.length) + ' (filtri attivi). ' : 'Nessun filtro attivo: tutti i lead e tutti i contratti. ') +
+      'Il periodo vale sulla data del lead e sulla data di firma. La quota media del gettone sul venduto resta calcolata su tutti gli ordini. I filtri valgono su tutte le schede.</span></div></search>' +
       '<div class="filtro-riga"><span class="filtro-nome">Area</span><div class="chips" role="group" aria-label="Area degli indicatori">' +
       '<button type="button" class="chip" data-sez="sales" aria-pressed="true">KPI Sales</button>' +
       '<button type="button" class="chip" data-sez="mkt" aria-pressed="false">KPI MKT</button></div></div>' +
@@ -1622,6 +1896,13 @@
       'Firmati ogni 100 lead mette a confronto due elenchi, non segue ogni singolo lead: non è un tasso di coorte. Per una fonte con meno di ' + MIN_LEAD_FONTE + ' lead, o con più firmati che lead, resta «n.d.». ' +
       'Il tempo dal lead alla firma si conosce solo per i contratti con la data del lead scritta nel foglio. Manca la data di incasso nel file: il tempo dalla firma all\'incasso non si può ancora calcolare.</p>';
     el.innerHTML = h;
+    function ridisegna(foco) { // la scheda si ricostruisce sullo stato condiviso; il fuoco torna sul comando appena usato
+      collegaKpi();
+      var c = foco && $('pag-kpi').querySelector(foco);
+      if (c) c.focus();
+    }
+    collegaFiltriCondivisi(el, leadTutte.concat(vendTutte), ridisegna, 'kpi');
+    q('[data-r="kpi-azzera"]').addEventListener('click', function () { azzeraFiltri(); ridisegna(); });
     var conta = { sales: contatore(q('[data-area="sales"] .totale')), mkt: contatore(q('[data-area="mkt"] .totale')) };
 
     /* ----- Parti che non dipendono dallo scenario ----- */
@@ -1759,16 +2040,20 @@
       if (b) { KPI.scenario = +b.dataset.scenario; sales(); }
     });
     // Cambio area: Sales / MKT (i grafici nascosti si ridisegnano alla misura giusta).
-    var area = 'sales';
+    var area = KPI.area || 'sales';
     function mostraArea(a) {
-      area = a;
+      area = a; KPI.area = a;
       Array.prototype.forEach.call(el.querySelectorAll('[data-area]'), function (s) { s.hidden = s.dataset.area !== a; });
       Array.prototype.forEach.call(el.querySelectorAll('[data-sez]'), function (b) { b.setAttribute('aria-pressed', String(b.dataset.sez === a)); });
       Object.keys(charts).forEach(function (k) { charts[k].resize(); });
     }
     Array.prototype.forEach.call(el.querySelectorAll('[data-sez]'), function (b) { b.addEventListener('click', function () { mostraArea(b.dataset.sez); }); });
+    mostraNonApplicati('kpi');
     return {
-      mostrata: function () { mostraArea(area); },
+      mostrata: function () {
+        if (mia !== firmaFiltri()) { collegaKpi(); return; } // filtri cambiati in un'altra scheda
+        mostraArea(area); mostraNonApplicati('kpi');
+      },
       distruggi: function () { Object.keys(charts).forEach(function (k) { charts[k].destroy(); }); }
     };
   }
@@ -1801,7 +2086,42 @@
     if (h) return h + ' h' + (m ? ' ' + m + ' min' : '');
     return m + ' min';
   }
+  // Avviso «Dati non aggiornati»: l'ultima lettura (la più vecchia tra i file) è precedente all'ultimo aggiornamento previsto.
+  // Tolleranza di 30 minuti: la lettura delle 13:00 o delle 18:00 ha il tempo di finire prima che scatti l'avviso.
+  var TOLLERANZA_MIN = 30;
+  function ultimoPrevisto(ora, tollMin) {
+    var lim = ora.getTime() - (tollMin || 0) * 60000;
+    for (var i = 0; i < 9; i++) {
+      var g = new Date(ora.getFullYear(), ora.getMonth(), ora.getDate() - i);
+      if (g.getDay() === 0) continue; // domenica: nessuna lettura
+      for (var j = ORE_LETTURA.length - 1; j >= 0; j--) {
+        var t = new Date(g.getFullYear(), g.getMonth(), g.getDate(), ORE_LETTURA[j], 0, 0);
+        if (t.getTime() <= lim) return t;
+      }
+    }
+    return null;
+  }
+  // Restituisce l'aggiornamento saltato (Date) se la lettura è vecchia, altrimenti null.
+  function aggiornamentoSaltato(lettura, ora) {
+    var p = ultimoPrevisto(ora, TOLLERANZA_MIN);
+    return p && lettura.getTime() < p.getTime() ? p : null;
+  }
+  window.EC_DATI_VECCHI = { ultimoPrevisto: ultimoPrevisto, aggiornamentoSaltato: aggiornamentoSaltato };
+  function mostraAvvisoVecchi() {
+    var el = $('dati-vecchi');
+    if (!el) return;
+    var piu = null;
+    Object.keys(AGGIORNAMENTI).forEach(function (k) {
+      var d = AGGIORNAMENTI[k] ? new Date(AGGIORNAMENTI[k]) : null;
+      if (d && !isNaN(d) && (!piu || d < piu)) piu = d;
+    });
+    var saltato = piu ? aggiornamentoSaltato(piu, new Date()) : null;
+    if (!saltato) { el.hidden = true; el.textContent = ''; return; }
+    el.innerHTML = '<b>Dati non aggiornati</b> <span>Ultima lettura ' + giornoOra(piu) + '; l\u2019aggiornamento previsto ' + giornoOra(saltato) + ' non è andato a buon fine.</span>';
+    el.hidden = false;
+  }
   function mostraAggiornamento() {
+    mostraAvvisoVecchi();
     var el = $('aggiornamento'), s = AGGIORNAMENTI[paginaAttiva], d = s ? new Date(s) : null;
     if (!el) return;
     if (!d || isNaN(d)) { el.textContent = 'Nessun dato collegato'; return; }
@@ -1811,9 +2131,157 @@
   }
   setInterval(mostraAggiornamento, 60000);
 
+  /* ---------- Scheda SINTESI: la filiera lead → firmati → consolidati → incassato → margine ----------
+     Nessun calcolo nuovo: le righe sono quelle già lette dalle altre schede, filtrate con lo stato condiviso (FSTATO);
+     incassato e margine passano da riepilogo() di Incassi e pagamenti. */
+  var SINT_TAPPE = [
+    { id: 'lead', n: '1', nome: 'Lead', vai: 'lead', apri: 'Lead generate' },
+    { id: 'firmati', n: '2', nome: 'Contratti firmati', vai: 'firmati', apri: 'Contratti firmati' },
+    { id: 'consolidati', n: '3', nome: 'Contratti consolidati', vai: 'consolidati', apri: 'Contratti consolidati' },
+    { id: 'incassato', n: '4', nome: 'Incassato da S.E. srl', vai: 'pagamenti', apri: 'Incassi e pagamenti' },
+    { id: 'margine', n: '5', nome: 'Margine S.E. srl', vai: 'pagamenti', apri: 'Incassi e pagamenti' }
+  ];
+  // Periodo in uso: date esplicite, oppure quelle del pulsante scelto (un link può portare solo il nome del periodo).
+  function sintPeriodo() {
+    var p = FSTATO.preset, da = FSTATO.da, a = FSTATO.a;
+    if (!da && !a && p !== 'tutto' && p !== 'personalizzato') { var i = intervalloPreset(p); da = i[0]; a = i[1]; }
+    return { da: da, a: a, preset: p };
+  }
+  // Righe nel periodo e con i filtri condivisi. perMese: file degli incassi, che ha solo il mese di fattura (e non ufficio né regione).
+  function sintSel(righe, da, a, perMese) {
+    var s = FSTATO.sel;
+    return righe.filter(function (r) {
+      if (da || a) {
+        if (perMese) {
+          if (!/^\d{4}-\d{2}$/.test(r.mese || '')) return false;
+          if (da && r.mese < da.slice(0, 7)) return false;
+          if (a && r.mese > a.slice(0, 7)) return false;
+        } else {
+          if (!r.data) return false;
+          if (da && r.data < da) return false;
+          if (a && r.data > a) return false;
+        }
+      }
+      if (s.categoria.size && !s.categoria.has(r.categoria)) return false;
+      if (!perMese) {
+        if (s.gruppo.size && !s.gruppo.has(r.gruppo)) return false;
+        if (s.regione.size && !s.regione.has(r.regione)) return false;
+      }
+      return true;
+    });
+  }
+  // Periodo con cui confrontare. Senza periodo scelto («Tutto») si confronta il mese scorso con quello prima, e la scheda lo dichiara.
+  function sintConfronto(per) {
+    var pp;
+    if (per.da && per.a) {
+      pp = periodoPrecedente(per.da, per.a, per.preset);
+      return pp ? { cur: { da: per.da, a: per.a }, prev: pp, nome: pp.nome, esplicito: true } : null;
+    }
+    if (!per.da && !per.a && per.preset === 'tutto') {
+      var i = intervalloPreset('mesescorso');
+      pp = periodoPrecedente(i[0], i[1], 'mesescorso');
+      return { cur: { da: i[0], a: i[1] }, prev: pp, nome: pp.nome, esplicito: false, titolo: 'Mese scorso (' + meseTxt(i[0].slice(0, 7)) + ')' };
+    }
+    return null; // solo l'inizio o solo la fine: nessun periodo precedente definibile
+  }
+  function sintMisure(t, righe) {
+    var x, ok;
+    if (t === 'lead') return { testo: fmt(righe.length), conf: righe.length, sub: righe.length === 1 ? 'lead generata' : 'lead generate' };
+    if (t === 'firmati') {
+      return { testo: fmt(righe.length), conf: righe.length, sub: (righe.length === 1 ? 'contratto firmato' : 'contratti firmati') + ' · ' + euro(som(righe, 'importo')) + ' IVA inclusa' };
+    }
+    if (t === 'consolidati') {
+      ok = righe.filter(function (r) { return r.stato === 'pagato' || r.stato === 'daIncassare'; });
+      var np = conStato(ok, 'pagato').length, nd = ok.length - np;
+      return { testo: fmt(ok.length), conf: ok.length,
+        sub: (ok.length === 1 ? 'contratto certo in OK' : 'contratti certi in OK') + ' · ' + euro(som(ok, 'importo')) + ' IVA inclusa · ' + fmt(np) + ' incassati, ' + fmt(nd) + ' da incassare' };
+    }
+    x = PAGINE.pagamenti.riepilogo(righe);
+    if (t === 'incassato') return { testo: euro(x.gettone), conf: x.gettone, sub: ordini(x.n) + ' · gettone IVA esclusa · ' + perc(x.gettone, x.venduto) + ' del venduto' };
+    return x.nDef
+      ? { testo: euro(x.margine), conf: x.margine, sub: perc(x.margine, x.gettDef) + ' del gettone, su ' + ordini(x.nDef) + ' con margine definito' + (x.nAtt ? ' · ' + ordini(x.nAtt) + ' da definire, fuori dal margine' : '') }
+      : { testo: 'da definire', conf: null, sub: x.nAtt ? ordini(x.nAtt) + ' incassati, margine ancora da definire' : 'nessun ordine con questi filtri' };
+  }
+  function sintDelta(t, fonte, conf) {
+    var perMese = t === 'incassato' || t === 'margine';
+    if (!conf) return { testo: 'Confronto non disponibile: serve un periodo con data di inizio e di fine.', classe: 'pari' };
+    if (perMese && !(conf.prev.a.slice(0, 7) < conf.cur.da.slice(0, 7))) {
+      return { testo: 'Confronto non disponibile: gli incassi sono per mese di fattura e i due periodi cadono nello stesso mese.', classe: 'pari' };
+    }
+    var cur = sintMisure(t, sintSel(fonte, conf.cur.da, conf.cur.a, perMese)), prev = sintMisure(t, sintSel(fonte, conf.prev.da, conf.prev.a, perMese));
+    var forma = function (m) { return perMese ? (m.conf == null ? 'da definire' : euro(m.conf)) : fmt(m.conf); };
+    var v = variazione(cur.conf, prev.conf, 'rel');
+    if (!v) return { testo: (conf.esplicito ? '' : conf.titolo + ': ' + forma(cur) + ' · ') + 'confronto non disponibile: nel periodo precedente il valore è zero o mancante.', classe: 'pari' };
+    return { testo: conf.esplicito ? v.testo + ' ' + conf.nome + ' (' + forma(prev) + ')' : conf.titolo + ': ' + forma(cur) + ' · ' + v.testo + ' ' + conf.nome + ' (' + forma(prev) + ')', classe: v.classe };
+  }
+  function aggiornaSintesi() {
+    var date = ['lead', 'firmati', 'pagamenti'].map(function (k) { return AGGIORNAMENTI[k]; }).filter(Boolean).sort();
+    if (date.length) AGGIORNAMENTI.sintesi = date[0]; // la lettura più vecchia tra i tre file: è quella che limita la fiducia nella pagina
+    if (paginaAttiva === 'sintesi') { mostraAggiornamento(); disegnaSintesi(); }
+  }
+  function disegnaSintesi() {
+    var el = $('pag-sintesi');
+    if (!el) return;
+    function nodo(tag, cls, testo) { var n = document.createElement(tag); if (cls) n.className = cls; if (testo != null) n.textContent = testo; return n; }
+    el.textContent = '';
+    el.appendChild(nodo('h1', null, 'Sintesi'));
+    var per = sintPeriodo(), conf = sintConfronto(per);
+    // Filtri in uso: si cambiano nelle altre schede e qui restano uguali (stato condiviso, anche nel link).
+    var fil = nodo('div', 'sint-filtri'), attivi = 0;
+    Object.keys(FILTRI_NOMI).forEach(function (k) {
+      var t = testoFiltro(k);
+      if (!t) return;
+      attivi++;
+      var s = nodo('span', 'filtri-tag'); s.appendChild(nodo('b', null, FILTRI_NOMI[k])); s.appendChild(document.createTextNode(' ' + t)); fil.appendChild(s);
+    });
+    if (!attivi) fil.appendChild(nodo('span', 'filtri-nessuno', 'Nessun filtro attivo: valori su tutti i dati.'));
+    else {
+      var az = nodo('button', 'azzera', 'Azzera filtri'); az.type = 'button';
+      az.addEventListener('click', function () { azzeraFiltri(); disegnaSintesi(); });
+      fil.appendChild(az);
+    }
+    el.appendChild(fil);
+    el.appendChild(nodo('p', 'nota', 'I filtri di periodo, prodotto, ufficio e regione si impostano nelle schede Lead generate e Contratti firmati e valgono su tutta la filiera. Il confronto è con il periodo precedente.'));
+    var lead = KPI.lead ? KPI.lead.righe : null, vend = KPI.vendite ? KPI.vendite.righe : null, pag = PAGINE.pagamenti ? PAGINE.pagamenti.righe : null;
+    var consOk = vend && vend.length && vend[0].stato !== undefined;
+    var griglia = nodo('div', 'tappe'), cifre = [];
+    SINT_TAPPE.forEach(function (T) {
+      var fonte = T.id === 'lead' ? lead : (T.id === 'firmati' || T.id === 'consolidati') ? (T.id === 'consolidati' && !consOk ? null : vend) : pag;
+      var perMese = T.id === 'incassato' || T.id === 'margine';
+      var p = nodo('section', 'blocco tappa tappa-' + T.id);
+      var testa = nodo('h2', null); testa.appendChild(nodo('span', 'tappa-n', T.n)); testa.appendChild(document.createTextNode(T.nome)); p.appendChild(testa);
+      if (!fonte || !fonte.length) {
+        p.appendChild(nodo('p', 'attesa', 'In attesa dei dati'));
+      } else {
+        var m = sintMisure(T.id, sintSel(fonte, per.da, per.a, perMese));
+        var num = nodo('p', 'numero-grande tappa-valore', m.testo);
+        if (m.conf != null) cifre.push({ el: num, testo: m.testo });
+        p.appendChild(num);
+        p.appendChild(nodo('p', 'tappa-sub', m.sub));
+        var d = sintDelta(T.id, fonte, conf);
+        p.appendChild(nodo('p', 'delta ' + d.classe, d.testo));
+        var note = [];
+        if (perMese) {
+          if (testoFiltro('periodo')) note.push('Periodo: vale il mese di fattura (mesi interi).');
+          if (FSTATO.sel.gruppo.size) note.push('Non filtrato per Ufficio (' + testoFiltro('gruppo') + '): il file degli incassi non indica l\'ufficio.');
+          if (FSTATO.sel.regione.size) note.push('Non filtrato per Regione (' + testoFiltro('regione') + '): il file degli incassi non indica la regione.');
+        }
+        note.forEach(function (n) { p.appendChild(nodo('p', 'tappa-nota', n)); });
+      }
+      var vai = nodo('button', 'chip tappa-apri', 'Apri «' + T.apri + '»'); vai.type = 'button';
+      vai.addEventListener('click', function () { mostraPagina(T.vai); });
+      p.appendChild(vai);
+      griglia.appendChild(p);
+    });
+    el.appendChild(griglia);
+    el.appendChild(nodo('p', 'piede', 'Lead = righe del foglio LEAD. Firmati = contratti del foglio VENDITE per data di firma, IVA inclusa. Consolidati = certi in OK (incassati più da incassare), esclusi KO e lavorazione. ' +
+      'Incassato = gettone IVA esclusa incassato da S.E. srl; margine = gettone meno uscite, solo sugli ordini con margine definito. Regole e calcoli sono quelli delle singole schede. Nessun nome di cliente.'));
+    cifre.forEach(function (c) { cifreScrivi(c.el, c.testo); cifreDaZero(c.el); });
+  }
+
   function mostraPagina(id) {
     if (id === 'incassi') id = 'pagamenti'; // vecchio indirizzo della scheda INCASSI, ora unita a «Incassi e pagamenti»
-    if (!$('pag-' + id)) id = 'lead';
+    if (!$('pag-' + id)) id = 'sintesi';
     paginaAttiva = id;
     Array.prototype.forEach.call(document.querySelectorAll('.pagina'), function (el) { el.hidden = el.id !== 'pag-' + id; });
     bloccaSfondo(); // un foglio filtri rimasto aperto su un'altra pagina non deve bloccare lo scorrimento di questa
@@ -1822,19 +2290,21 @@
       // la riga delle schede scorre di lato sugli schermi stretti: la scheda aperta resta sempre in vista
       if (b.dataset.pagina === id && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'center' });
     });
-    if (location.hash.slice(1) !== id) history.replaceState(null, '', '#' + id);
+    scriviLink();
     mostraAggiornamento();
     if (PAGINE[id]) PAGINE[id].mostrata();
   }
 
   function iniziaPagine() {
     Object.keys(PAGINE_VUOTE).forEach(function (id) { paginaVuota(id, PAGINE_VUOTE[id]); });
+    PAGINE.sintesi = { mostrata: disegnaSintesi };
     $('pag-kpi').innerHTML = '<h1>KPI Sales e MKT</h1><p class="attesa">In attesa dei dati di lead e contratti firmati.</p>';
     Array.prototype.forEach.call(document.querySelectorAll('.scheda'), function (b) {
       b.addEventListener('click', function () { mostraPagina(b.dataset.pagina); });
     });
-    window.addEventListener('hashchange', function () { mostraPagina(location.hash.slice(1)); });
-    mostraPagina(location.hash.slice(1) || 'lead');
+    window.addEventListener('hashchange', function () { var l = leggiLink(); applicaLink(l.p); mostraPagina(l.scheda); });
+    var l = leggiLink(); applicaLink(l.p);
+    mostraPagina(l.scheda || 'sintesi');
   }
 
   /* ---------- Avvio ---------- */
@@ -1856,19 +2326,23 @@
   function carica(id, globale, file, campoData, obbligatorio) {
     // campoData: nome del campo data della pagina, oppure una funzione che collega i dati da sé.
     var fn = typeof campoData === 'function' ? campoData : function (d) { collega(id, d, campoData); };
-    if (window[globale]) { fn(window[globale]); return; }
+    if (window[globale]) { fn(window[globale]); datoPronto(); return; }
     if (location.protocol.indexOf('http') === 0) {
       fetch('dati-dashboard/' + file).then(function (r) { return r.json(); })
         .then(fn)
-        .catch(function () { if (obbligatorio) errore('Impossibile leggere i dati (' + file + ').'); });
-    } else if (obbligatorio) {
-      errore('File dei dati non trovato: esegui prima lo script di estrazione.');
+        .catch(function () { if (obbligatorio) errore('Impossibile leggere i dati (' + file + ').'); })
+        .then(datoPronto);
+    } else {
+      if (obbligatorio) errore('File dei dati non trovato: esegui prima lo script di estrazione.');
+      datoPronto();
     }
   }
+  var IN_ATTESA = 3; // lead, vendite, pagamenti: a tutti e tre arrivati (o mancanti) si controllano i valori del link
+  function datoPronto() { if (--IN_ATTESA === 0) validaLink(); }
 
   iniziaPagine();
-  carica('lead', 'LEAD_DATA', 'lead.json', function (d) { collega('lead', d, 'data'); KPI.lead = d; collegaKpi(); }, true);
-  carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); KPI.vendite = d; collegaKpi(); }, false);
+  carica('lead', 'LEAD_DATA', 'lead.json', function (d) { collega('lead', d, 'data'); KPI.lead = d; collegaKpi(); aggiornaSintesi(); }, true);
+  carica('firmati', 'VENDITE_DATA', 'vendite.json', function (d) { collega('firmati', d, 'dataFirma'); collegaConsolidati(d); KPI.vendite = d; collegaKpi(); aggiornaSintesi(); }, false);
   carica('pagamenti', 'PAGAMENTI_DATA', 'pagamenti.json', collegaPagamenti, false);
   window.Dash = { pagine: PAGINE, categoriaProdotto: categoriaProdotto };
   window.LeadDash = { dati: window.LEAD_DATA, categoriaProdotto: categoriaProdotto };
