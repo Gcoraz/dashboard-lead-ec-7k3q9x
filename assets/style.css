@@ -649,3 +649,48 @@ tr.riga-totale td { font-weight: 700; border-top: 2px solid var(--tasto-bordo); 
 .dati-vecchi[hidden] { display: none; }
 .dati-vecchi b { color: #fff; background: #dc2626; padding: .05rem .5rem; letter-spacing: .08em; text-transform: uppercase; font-size: .68rem; }
 @media (max-width: 480px) { .dati-vecchi { font-size: .68rem; padding: .45rem .8rem; } }
+
+/* ===== Sintesi: fascia «Vendibilità oggi» (fotografia di oggi, non segue i filtri) ===== */
+.vend { --vend-tutto: #b8f53c; --vend-fv: #4d8a2b; --vend-clima: #e6ffb0; --vend-no-tratto: #7d8a90; margin-top: var(--spazio); padding: 1.1rem 1.2rem; min-width: 0; }
+.vend h2 { margin: 0; }
+.vend-sotto { margin: .2rem 0 .9rem; font-size: .82rem; color: var(--tenue); }
+.vend-nd { margin: .6rem 0 0; font-weight: 600; color: var(--testo); }
+.vend-corpo { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem 2rem; align-items: center; }
+.vend-mappa { position: relative; min-width: 0; }
+.vend-mappa path { cursor: pointer; touch-action: manipulation; }
+.vend-mappa path.attiva, .vend-mappa path:focus-visible { stroke: var(--bianco); stroke-width: 2; stroke-dasharray: none; }
+.vend-tip {
+  position: absolute; z-index: 5; display: grid; gap: .1rem; width: max-content; max-width: min(14rem, 100%);
+  padding: .5rem .7rem; pointer-events: none; border: 1px solid var(--accento); border-radius: var(--r-pannello);
+  background: rgba(6, 10, 13, .95); box-shadow: var(--alone-etichetta), 0 8px 20px rgba(0, 0, 0, .6);
+}
+.vend-tip-tipo { font-size: .6rem; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: var(--tenue); }
+.vend-tip-nome { font-weight: 700; font-size: .95rem; color: var(--bianco); overflow-wrap: anywhere; }
+.vend-tip-vende { font-size: .8rem; color: var(--testo); overflow-wrap: anywhere; }
+.vend-mappa svg { display: block; margin: 0 auto; width: auto; max-width: 100%; height: clamp(17rem, 52vh, 27rem); overflow: visible; }
+.vend-mappa path { stroke: #03070a; stroke-width: .9; stroke-linejoin: round; outline: none; }
+.vend-mappa .vc-tutto { fill: var(--vend-tutto); }
+.vend-mappa .vc-fv { fill: var(--vend-fv); }
+.vend-mappa .vc-clima { fill: var(--vend-clima); }
+.vend-mappa .vc-no { fill: url(#vend-tratti); stroke: var(--vend-no-tratto); stroke-dasharray: 3 2; stroke-width: .8; }
+.vend-mappa .vc-nd { fill: #101a1e; }
+.vend-tratti-fondo { fill: #101a1e; }
+.vend-tratti-linea { stroke: var(--vend-no-tratto); stroke-width: 1.4; }
+.vend-legenda { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; min-width: 0; }
+.vend-classe { min-width: 0; padding-left: .7rem; border-left: 1px solid var(--linea); }
+.vend-classe-testa { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .6rem; margin: 0; }
+.vend-classe-nome { font-weight: 600; color: var(--testo); }
+.vend-classe-n { margin-left: auto; font: 700 .95rem var(--f-cifre); font-variant-numeric: tabular-nums; color: var(--accento); }
+.vend-classe-elenco { margin: .3rem 0 0; font-size: .82rem; line-height: 1.5; color: var(--tenue); overflow-wrap: anywhere; }
+.vend-campione { flex: none; width: 1.5rem; height: 1rem; border: 1px solid #03070a; border-radius: 2px; }
+.vend-campione.vc-tutto { background: var(--vend-tutto); }
+.vend-campione.vc-fv { background: var(--vend-fv); }
+.vend-campione.vc-clima { background: var(--vend-clima); }
+.vend-campione.vc-no { background: repeating-linear-gradient(45deg, #101a1e 0 3px, var(--vend-no-tratto) 3px 4px); border: 1px dashed var(--vend-no-tratto); }
+@media (min-width: 760px) {
+  .vend-corpo { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .vend { padding: 1rem .9rem; }
+  .vend-mappa svg { height: clamp(15rem, 56vw, 19rem); }
+}
